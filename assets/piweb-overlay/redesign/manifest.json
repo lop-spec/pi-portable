@@ -67,7 +67,7 @@
     },
     "components/AppShell.tsx": {
       "baseSha": "0591b0c1cb97d1520a12cc426200f4e8774300ab9167e301d460c10efd60a9ff",
-      "sha": "2946c11c3aa6ecd0b67c3009dd1150af29158d7788fa55645267989db032fc32"
+      "sha": "ee49de294eb3a242bbee737e275796efa3b7ce776ec6585ecffcd01270932927"
     },
     "components/AppShell.workspace-memory.test.mjs": {
       "baseSha": "747779462f2d235ead23e8ea32bcc97d4f93c51c86ea377a17be678535b58174",
@@ -115,7 +115,7 @@
     },
     "components/ChatWindow.tsx": {
       "baseSha": "1871f16798894ae30dc49a6efc3f7b0db74b35a50152815ebbce5451d68e27b1",
-      "sha": "3bde432f454d0096e311c917258bde19a380537a6dfdfeb4efb0bbcef89a1d68"
+      "sha": "e5ce2db4ee119d7a4c6fecd58c7e462ce8d15a8480a7351e8d74909f045d9699"
     },
     "components/CodeBlockHighlighter.tsx": {
       "baseSha": null,
@@ -239,7 +239,7 @@
     },
     "components/PwaRegistration.tsx": {
       "baseSha": "7d7da6706f38018ca23d8a1f53f8e58b1b0f9d94a43b732ccc0a3622f15ed974",
-      "sha": "dec7e8780b7dc4159ee7b9b231cb11794a907722e878a625981ea34bf4b567bd"
+      "sha": "91b114edc161dee7bd22718796a716fb15337dcde02dccc2ad5cd7fffffa6ade"
     },
     "components/session-catalog-helpers.test.mjs": {
       "baseSha": "fc1fa36175be4260aa952343c1e4cb10e7f8aa772da516503a6d32d871f3eb7e",

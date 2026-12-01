@@ -1,7 +1,7 @@
 {
   "stage": "craft-transcript-after-cetus",
   "files": {
-    "components/ChatWindow.tsx": "9171eefd10beab0fc6679dac314e05a3d23659ce3b2a237db4cc0db61aa552ff",
+    "components/ChatWindow.tsx": "0b28428235896685ec0fb020f1bf486429e3603a09c1f9763bd19019119b72d6",
     "lib/session-reader.ts": "69b0a2d414543bfca04e136ac1c60d416a836ded2f7f5fea96af2aeea9dfedc7",
     "components/PortableProcessTimeline.tsx": "9a85bffb280354d84729e183ab7101a3f3f9a2f7b4ed80ed703aaa8ef4b7f678",
     "lib/craft-transcript-model.mjs": "0013d095ec937a67e512ca1c68c317d98e924ddafe823023c8405f6c6e2c851e",
