@@ -37,12 +37,14 @@ let showRequested = !background;
 let worker, win, tray, unregisterGoalEndpoint, closing = false;
 const windowFile = path.join(appHome, 'window.json');
 let windowState = {};
-try { windowState = JSON.parse(fs.readFileSync(windowFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') console.error('Window preferences unavailable:', error.message); }
+try { windowState = JSON.parse(fs.readFileSync(windowFile, 'utf8')) ?? {}; } catch (error) { if (error.code !== 'ENOENT') console.error('Window preferences unavailable:', error.message); }
 const showWindow = () => { showRequested = true; if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
 function rememberWindow() {
   if (!win || win.isDestroyed() || smoke) return;
-  const url = new URL(win.webContents.getURL());
-  fs.writeFileSync(windowFile, JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized(), route: url.origin === origin && url.pathname === '/' ? url.pathname + url.search : '/' }));
+  try {
+    const url = new URL(win.webContents.getURL() || origin);
+    fs.writeFileSync(windowFile, JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized(), route: url.origin === origin && url.pathname === '/' ? url.pathname + url.search : '/' }));
+  } catch (error) { audit('window preferences not saved: ' + error.message); }
 }
 const audit = (entry) => fs.appendFileSync(path.join(appHome, 'desktop.log'), `${new Date().toISOString()} ${entry}\n`);
 async function startWorker() {
@@ -63,6 +65,7 @@ async function startWorker() {
     worker.once('error', reject);
     worker.once('exit', code => {
       worker.off('message', onMessage);
+      unregisterGoalEndpoint?.();
       if (closing) return;
       audit(`worker exit code=${code}`);
       reject(new Error(`Pi 内核退出（${code}）`));
@@ -79,6 +82,7 @@ async function startWorker() {
 function shutdown() {
   if (closing) return;
   closing = true;
+  unregisterGoalEndpoint?.();
   if (worker?.connected) worker.disconnect();
 }
 app.on('before-quit', () => { rememberWindow(); closing = true; });
