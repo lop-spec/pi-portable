@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, Menu, shell, Tray, nativeImage, screen } from 'electron';
 import { desktopAssets } from './static-assets.mjs';
+import { publishGoalEndpoint } from './goal-execution.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -30,11 +31,14 @@ const origin = 'https://piweb.invalid';
 const allowedUrl = value => { try { return new URL(value).origin === origin; } catch { return false; } };
 const pipe = `\\\\.\\pipe\\piweb-desktop-${randomBytes(24).toString('hex')}`;
 const secret = randomBytes(32).toString('hex');
-let worker, win, tray, closing = false;
+const goalKey = randomBytes(32).toString('hex');
+const background = process.argv.includes('--desktop-background');
+let showRequested = !background;
+let worker, win, tray, unregisterGoalEndpoint, closing = false;
 const windowFile = path.join(appHome, 'window.json');
 let windowState = {};
 try { windowState = JSON.parse(fs.readFileSync(windowFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') console.error('Window preferences unavailable:', error.message); }
-const showWindow = () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
+const showWindow = () => { showRequested = true; if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
 function rememberWindow() {
   if (!win || win.isDestroyed() || smoke) return;
   const url = new URL(win.webContents.getURL());
@@ -64,12 +68,12 @@ async function startWorker() {
       reject(new Error(`Pi 内核退出（${code}）`));
       // Preserve the conversation and unsent draft; the user can explicitly
       // restart from the existing desktop controls instead of losing the UI.
-      if (win && !win.isDestroyed() && !smoke) {
+      if (win && !win.isDestroyed() && win.isVisible() && !smoke) {
         void dialog.showMessageBox(win, { type: 'error', message: 'Pi 内核已退出', detail: '未发送内容仍保留在会话中。重新启动后再发送。', buttons: ['保留会话', '重新启动'], defaultId: 0 }).then(({ response }) => { if (response === 1) { app.relaunch(); app.quit(); } });
       }
     });
   });
-  worker.send({ data, packageRoot, pipe, secret, accountHomes, egress, appHome });
+  worker.send({ data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome });
   return ready;
 }
 function shutdown() {
@@ -78,11 +82,11 @@ function shutdown() {
   if (worker?.connected) worker.disconnect();
 }
 app.on('before-quit', () => { rememberWindow(); closing = true; });
-app.on('will-quit', () => { if (worker?.connected) worker.disconnect(); });
+app.on('will-quit', () => { unregisterGoalEndpoint?.(); if (worker?.connected) worker.disconnect(); });
 app.on('window-all-closed', () => app.quit());
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', showWindow);
+  app.on('second-instance', (_event, argv) => { if (!argv.includes('--desktop-background')) showWindow(); });
   void app.whenReady().then(async () => {
     const ready = startWorker();
     void ready.catch(error => audit('backend unavailable: ' + error.message));
@@ -140,7 +144,7 @@ else {
     installDesktopLinks(contents, { origin, openExternal, openLocal, onError: reportLinkError });
     win.once('ready-to-show', () => {
       audit(`ui-ready ms=${Math.round(performance.now())}`);
-      if (!smoke && !win.isDestroyed()) { if (windowState.maximized) win.maximize(); win.show(); }
+      if (!smoke && showRequested && !win.isDestroyed()) { if (windowState.maximized) win.maximize(); win.show(); }
     });
     if (!smoke) {
       tray = new Tray(nativeImage.createFromPath(path.join(packageRoot, '.next/server/app/favicon.ico.body')));
@@ -152,6 +156,10 @@ else {
     const route = typeof windowState.route === 'string' && /^\/(?:\?|$)/u.test(windowState.route) ? windowState.route : '/';
     await win.loadURL(origin + route);
     const pid = await ready;
+    if (!smoke) {
+      try { unregisterGoalEndpoint = publishGoalEndpoint(appHome, pipe, goalKey); }
+      catch (error) { audit(`goal execution endpoint failed: ${error.code || error.name}`); }
+    }
     audit(`ready main=${process.pid} worker=${pid}${smoke ? ' smoke' : ''} ms=${Math.round(performance.now())}`);
     if (smoke && process.argv.includes('--desktop-file-menu-smoke')) {
       // Invalid inputs cannot open a GUI or change the clipboard; the backend's
@@ -206,7 +214,7 @@ else {
   }).catch(error => {
     audit(`failed ${error.message}`);
     if (!smoke && win && worker?.exitCode !== null) return;
-    if (!smoke) dialog.showErrorBox('Pi Web', error.message);
+    if (!smoke && !background) dialog.showErrorBox('Pi Web', error.message);
     shutdown();
     app.exit(1);
   });
