@@ -59,10 +59,13 @@ export function launchOpenCode(home: string, port: number, token: string) {
   const config = {
     model: `${provider}/${token}`,
     plugins: ["-opencode.provider.*"],
-    providers: { [provider]: { package: "@opencode/ai/providers/openai-compatible", name: "Pi Web", env: ["PI_WEB_OC_RELAY_KEY"], settings: { baseURL: `http://127.0.0.1:${port}/v1` }, models: { [token]: { name: "Pi Web", limit: { context: 100_000, output: 10_000 } } } } },
+    providers: { [provider]: { package: "@opencode/ai/providers/openai-compatible", name: "Pi Web", env: ["PI_WEB_OC_RELAY_KEY"], settings: { baseURL: `http://127.0.0.1:${port}/v1` }, models: { [token]: { name: "Pi Web" } } } },
     default_agent: "pi-web",
     agents: { "pi-web": { mode: "primary", system: OPENCODE_PREAMBLE } },
     permissions: [{ action: "external_directory", resource: "*", effect: "allow" }],
+    // Pi owns conversation compaction. A relay summary is a different request,
+    // not the tool result our pending call is waiting for (OpenCode V2 defaults on).
+    compaction: { auto: false, background: false },
     autoupdate: false, share: "disabled", snapshot: false, formatter: false, lsp: false, warming: false,
   };
   return {

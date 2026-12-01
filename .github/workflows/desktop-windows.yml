@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or (Get-FileHash opencode.zip -Algorithm SHA256).Hash.ToLower() -ne 'a8ab3034ca5b3ec8476e9ee73b1dc334b6d8e93edaaf224b3d2a5205e2cbfb99') { throw 'OpenCode archive hash mismatch' }
           Expand-Archive opencode.zip -DestinationPath opencode-cli
           $env:PI_WEB_OPENCODE_BIN = (Resolve-Path opencode-cli/opencode.exe).Path
-          node --experimental-strip-types --test tests/piweb-opencode-agent.mjs
+          node --experimental-strip-types --test tests/piweb-opencode-agent.mjs tests/desktop-opencode-long-turn.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'OpenCode native tooling contract failed' }
       - uses: actions/checkout@v4
         if: github.ref_name == 'feat/piweb-desktop-opencode'

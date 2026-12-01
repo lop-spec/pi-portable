@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {ClineTurn} from '../assets/piweb-overlay/cline-agent/cline-bridge.ts';
+import {launchOpenCode,OPENCODE_PREAMBLE} from '../assets/piweb-overlay/cline-agent/opencode-launch.ts';
+const bin=process.env.PI_WEB_OPENCODE_BIN;
+test('long tool relay never asks a second model to summarize its transport history',{skip:!bin,timeout:60000},async t=>{
+ const homeDir=fs.mkdtempSync(path.join(os.tmpdir(),'piweb-relay-long-'));
+ const file=path.join(homeDir,'fixture.txt');fs.writeFileSync(file,'LONG_RELAY_OK');
+ const turn=ClineTurn.create({bin,cwd:homeDir,homeDir,label:'OpenCode',systemMarker:OPENCODE_PREAMBLE,worker:(port,token)=>launchOpenCode(homeDir,port,token)});
+ t.after(async()=>{turn.dispose();await fs.promises.rm(homeDir,{recursive:true,force:true,maxRetries:10,retryDelay:200});});
+ await turn.whenOpen(30000);
+ turn.text('transport history '.repeat(40000));
+ assert.match(await turn.callTool('long_read','read',{path:file}),/LONG_RELAY_OK/);
+ await turn.whenOpen(30000);
+ assert.match(await turn.callTool('after_long_read','read',{path:file}),/LONG_RELAY_OK/);
+ assert.equal(turn.alive,true);turn.finish();
+});
