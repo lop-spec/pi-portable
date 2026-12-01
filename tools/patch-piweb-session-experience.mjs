@@ -1,5 +1,6 @@
 // Final source integration for global defaults and per-session deliverables.
 export function integrateSessionExperience({get,set,change,prepend,template}) {
+  change('hooks/useAgentSession.ts', '    const modelCwd = newSessionCwd ?? session?.cwd ?? "";', '    const modelCwd = newSessionCwd ?? session?.cwd ?? "";\n    if (!modelCwd) return; // The early composer has no workspace yet, not the server cwd.');
   for (const [target,source] of [
     ['components/DefaultSessionSettings.tsx','DefaultSessionSettings.tsx'],
     ['components/SessionArtifacts.tsx','SessionArtifacts.tsx'],
