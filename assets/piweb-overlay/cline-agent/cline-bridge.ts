@@ -273,12 +273,15 @@ export class ClineTurn {
     return new Promise<string>((resolve, reject) => {
       if (this.ended) return reject(new Error(this.ended));
       if (signal?.aborted) return reject(new Error("Operation aborted"));
-      const call: QueuedCall = { id, name, args, resolve, reject };
-      // Cline cannot cancel one tool, and a stopped run must not leave its command running.
-      signal?.addEventListener("abort", () => {
-        reject(new Error("Operation aborted"));
-        this.dispose();
-      }, { once: true });
+      const abort = () => { call.reject(new Error("Operation aborted")); this.dispose(); };
+      const cleanup = () => signal?.removeEventListener("abort", abort);
+      const call: QueuedCall = { id, name, args,
+        resolve: value => { cleanup(); resolve(value); },
+        reject: error => { cleanup(); reject(error); },
+      };
+      // Cancel only a live call. A caller releasing a completed signal must not
+      // terminate the worker now executing an unrelated tool.
+      signal?.addEventListener("abort", abort, { once: true });
       this.queued.push(call);
       // Calls Pi starts in the same tick are one assistant message for Cline.
       if (this.queued.length === 1) setImmediate(() => void this.flush());
@@ -307,20 +310,23 @@ export class ClineTurn {
 
   /** Resolve once Cline has a request waiting for the next piece of the assistant turn. */
   whenOpen(timeoutMs: number, signal?: AbortSignal): Promise<void> {
-    if (this.open) return Promise.resolve();
-    if (this.ended) return Promise.reject(new Error(this.ended));
     if (signal?.aborted) return Promise.reject(new Error("Operation aborted"));
+    if (this.ended) return Promise.reject(new Error(this.ended));
+    if (this.open) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       const abandon = (reason: string) => {
         this.openWaiters = this.openWaiters.filter((item) => item !== waiter);
         clearTimeout(waiter.timer);
-        reject(new Error(reason));
+        waiter.reject(new Error(reason));
       };
+      const abort = () => abandon("Operation aborted");
+      const cleanup = () => signal?.removeEventListener("abort", abort);
       const waiter = {
-        resolve, reject,
+        resolve: () => { cleanup(); resolve(); },
+        reject: (error: Error) => { cleanup(); reject(error); },
         timer: setTimeout(() => abandon(`${this.label} 在 ${Math.round(timeoutMs / 1000)} 秒内没有发起请求`), timeoutMs),
       };
-      signal?.addEventListener("abort", () => abandon("Operation aborted"), { once: true });
+      signal?.addEventListener("abort", abort, { once: true });
       this.openWaiters.push(waiter);
     });
   }

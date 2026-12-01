@@ -33,18 +33,30 @@ export function desktopMutationOrigin(request, origin) {
 }
 
 const outside = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer']);
+const hopHeaders = headers => new Set([...outside, ...String(headers.get('connection') || '').toLowerCase().split(',').map(value => value.trim()).filter(Boolean)]);
+export function waitForBackend(ready, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    ready.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
 export async function localFetch(source, init, endpoint, { extraHeaders = {}, host } = {}) {
   const request = new Request(source, init);
   const url = new URL(request.url);
   if (request.signal.aborted) throw request.signal.reason;
-  const headers = Object.fromEntries([...request.headers].filter(([name]) => !outside.has(name)));
+  const excluded = hopHeaders(request.headers);
+  const headers = Object.fromEntries([...request.headers].filter(([name]) => !excluded.has(name)));
   const opts = { ...endpoint, method: request.method, path: url.pathname + url.search,
     headers: { ...headers, ...extraHeaders, host: host || url.host, connection: 'close', 'accept-encoding': 'identity' }, signal: request.signal };
   return new Promise((resolve, reject) => {
     const outgoing = http.request(opts, (incoming) => {
+      try {
       const output = new Headers();
+      const excluded = hopHeaders(new Headers({ connection: incoming.headers.connection || '' }));
       for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
-        if (!outside.has(incoming.rawHeaders[i].toLowerCase())) output.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
+        if (!excluded.has(incoming.rawHeaders[i].toLowerCase())) output.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
       }
       let stream = incoming;
       const decode = { gzip: createGunzip, br: createBrotliDecompress, deflate: createUnzip }[output.get('content-encoding')];
@@ -59,6 +71,7 @@ export async function localFetch(source, init, endpoint, { extraHeaders = {}, ho
       const result = new Response(empty ? null : Readable.toWeb(stream), { status: incoming.statusCode, statusText: incoming.statusMessage, headers: output });
       if (!empty) stream.once('close', () => { if (!incoming.complete) outgoing.destroy(); });
       resolve(result);
+      } catch (error) { incoming.destroy(); outgoing.destroy(); reject(error); }
     });
     outgoing.on('error', reject);
     if (request.body) pipeline(Readable.fromWeb(request.body), outgoing).catch(reject);

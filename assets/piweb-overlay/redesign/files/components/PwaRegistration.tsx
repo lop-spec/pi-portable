@@ -4,7 +4,9 @@ import { useEffect } from "react";
 
 export function PwaRegistration() {
   useEffect(() => {
-    if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) {
+    // The desktop already serves the signed local build through its protocol.
+    // A web offline cache here can mask an installed desktop update.
+    if (window.location.origin === "https://piweb.invalid" || process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) {
       return;
     }
 

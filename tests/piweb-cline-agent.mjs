@@ -64,6 +64,21 @@ async function startFake(t, options) {
   return turn;
 }
 
+test('cancelling an already completed tool must not kill the next tool', async t => {
+  const turn = await startFake(t);
+  const controller = new AbortController();
+  assert.equal(await turn.callTool('finished', 'read_files', { value: 'one' }, controller.signal), 'read_files:{"value":"one"}');
+  controller.abort();
+  assert.equal(await turn.callTool('next', 'read_files', { value: 'two' }), 'read_files:{"value":"two"}');
+});
+
+test('an already aborted open waiter does not admit a new tool', async t => {
+  const turn = await startFake(t);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(turn.whenOpen(1000, controller.signal), /aborted/);
+});
+
 test('integration wires the agent into the session, the prompt and the composer', { skip: !available }, () => {
   const files = integrate(read);
   for (const name of ['lib/cline-bridge.ts', 'lib/cline-prompt-cache.ts', 'lib/cline-agent.ts', 'lib/portable-agent-choice.ts', 'components/PortableAgentSwitch.tsx', 'app/api/cline-agent/route.ts']) {

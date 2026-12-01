@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, Menu, shell, Tray, nativeImage, screen } from 'electron';
+import { desktopAssets } from './static-assets.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { desktopMutationOrigin, localFetch } from './local-http.mjs';
+import { desktopMutationOrigin, localFetch, waitForBackend } from './local-http.mjs';
 import { installDesktopLinks } from './links.mjs';
 import { goalFetch, isGoalUrl } from './goal-transport.mjs';
 
@@ -29,7 +30,16 @@ const origin = 'https://piweb.invalid';
 const allowedUrl = value => { try { return new URL(value).origin === origin; } catch { return false; } };
 const pipe = `\\\\.\\pipe\\piweb-desktop-${randomBytes(24).toString('hex')}`;
 const secret = randomBytes(32).toString('hex');
-let worker, win, closing = false;
+let worker, win, tray, closing = false;
+const windowFile = path.join(appHome, 'window.json');
+let windowState = {};
+try { windowState = JSON.parse(fs.readFileSync(windowFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') console.error('Window preferences unavailable:', error.message); }
+const showWindow = () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
+function rememberWindow() {
+  if (!win || win.isDestroyed() || smoke) return;
+  const url = new URL(win.webContents.getURL());
+  fs.writeFileSync(windowFile, JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized(), route: url.origin === origin && url.pathname === '/' ? url.pathname + url.search : '/' }));
+}
 const audit = (entry) => fs.appendFileSync(path.join(appHome, 'desktop.log'), `${new Date().toISOString()} ${entry}\n`);
 async function startWorker() {
   const fd = fs.openSync(path.join(appHome, 'backend.log'), 'a');
@@ -39,21 +49,25 @@ async function startWorker() {
     });
   } finally { fs.closeSync(fd); }
   const ready = new Promise((resolve, reject) => {
-    let timer;
-    const fail = reason => { clearTimeout(timer); reject(reason); };
-    worker.once('error', fail);
-    worker.once('exit', code => {
-      if (closing) return;
-      audit(`worker exit code=${code}`);
-      fail(new Error(`Pi 内核退出（${code}）`));
-      if (win) { if (!smoke) dialog.showErrorBox('Pi Web', 'Pi 内核已退出，请重新打开。'); app.exit(1); }
-    });
-    worker.once('message', event => {
-      clearTimeout(timer);
+    const onMessage = event => {
+      if (event?.type !== 'ready' && event?.type !== 'fatal') return;
+      worker.off('message', onMessage);
       if (event.type === 'ready') resolve(event.pid);
       else reject(new Error(String(event.message || 'IPC 启动失败')));
+    };
+    worker.on('message', onMessage);
+    worker.once('error', reject);
+    worker.once('exit', code => {
+      worker.off('message', onMessage);
+      if (closing) return;
+      audit(`worker exit code=${code}`);
+      reject(new Error(`Pi 内核退出（${code}）`));
+      // Preserve the conversation and unsent draft; the user can explicitly
+      // restart from the existing desktop controls instead of losing the UI.
+      if (win && !win.isDestroyed() && !smoke) {
+        void dialog.showMessageBox(win, { type: 'error', message: 'Pi 内核已退出', detail: '未发送内容仍保留在会话中。重新启动后再发送。', buttons: ['保留会话', '重新启动'], defaultId: 0 }).then(({ response }) => { if (response === 1) { app.relaunch(); app.quit(); } });
+      }
     });
-    timer = setTimeout(() => reject(new Error('本地 Pi 内核启动超时')), 25000);
   });
   worker.send({ data, packageRoot, pipe, secret, accountHomes, egress, appHome });
   return ready;
@@ -63,18 +77,26 @@ function shutdown() {
   closing = true;
   if (worker?.connected) worker.disconnect();
 }
-app.on('will-quit', shutdown);
+app.on('before-quit', () => { rememberWindow(); closing = true; });
+app.on('will-quit', () => { if (worker?.connected) worker.disconnect(); });
 app.on('window-all-closed', () => app.quit());
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on('second-instance', showWindow);
   void app.whenReady().then(async () => {
-    const pid = await startWorker();
+    const ready = startWorker();
+    void ready.catch(error => audit('backend unavailable: ' + error.message));
+    const serveAsset = desktopAssets(packageRoot, path.join(root, 'src/piweb-archive-ui.js'));
+    const saved = windowState.bounds;
+    const bounds = saved && ['x','y','width','height'].every(key => Number.isFinite(saved[key])) && saved.width > 0 && saved.height > 0
+      && screen.getAllDisplays().some(({ workArea: a }) => saved.x < a.x+a.width && saved.y < a.y+a.height && saved.x+saved.width > a.x && saved.y+saved.height > a.y) ? saved : {};
     Menu.setApplicationMenu(null); // remove the native File/Edit/View row, not the window title bar
-    win = new BrowserWindow({ title: 'Pi Web', width: 1160, height: 800, show: false,
+    win = new BrowserWindow({ title: 'Pi Web', width: 1160, height: 800, ...bounds, backgroundColor: '#17181c', show: false,
       webPreferences: { partition: 'persist:piweb', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: false, ...(smoke ? { offscreen: true } : {}) } });
     const contents = win.webContents;
     const session = contents.session;
+    // Discard only the obsolete PWA layer, never cookies, drafts or localStorage.
+    await session.clearStorageData({ origin, storages: ['serviceworkers', 'cachestorage'] });
     session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.setPermissionCheckHandler(() => false);
     session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !allowedUrl(details.url) && !isGoalUrl(details.url) && !/^(?:data|blob):/u.test(details.url) }));
@@ -84,7 +106,12 @@ else {
       const extraHeaders = { 'x-pi-desktop-key': secret };
       const mutationOrigin = desktopMutationOrigin(request, origin);
       if (mutationOrigin) extraHeaders.origin = mutationOrigin;
-      try { return await localFetch(request, undefined, { socketPath: pipe }, { extraHeaders }); }
+      try {
+        const asset = await serveAsset(request);
+        if (asset) return asset;
+        await waitForBackend(ready, request.signal);
+        return await localFetch(request, undefined, { socketPath: pipe }, { extraHeaders });
+      }
       catch { return new Response('本地 Pi 内核连接失败', { status: 502 }); }
     });
     const reportLinkError = error => {
@@ -111,9 +138,21 @@ else {
       }
     };
     installDesktopLinks(contents, { origin, openExternal, openLocal, onError: reportLinkError });
-    win.once('ready-to-show', () => { if (!smoke && !win.isDestroyed()) win.show(); });
-    await win.loadURL(`${origin}/`);
-    audit(`ready main=${process.pid} worker=${pid}${smoke ? ' smoke' : ''}`);
+    win.once('ready-to-show', () => {
+      audit(`ui-ready ms=${Math.round(performance.now())}`);
+      if (!smoke && !win.isDestroyed()) { if (windowState.maximized) win.maximize(); win.show(); }
+    });
+    if (!smoke) {
+      tray = new Tray(nativeImage.createFromPath(path.join(packageRoot, '.next/server/app/favicon.ico.body')));
+      tray.setToolTip('Pi Web');
+      tray.setContextMenu(Menu.buildFromTemplate([{ label: '打开会话', click: showWindow }, { label: '退出', click: () => app.quit() }]));
+      tray.on('click', showWindow);
+      win.on('close', event => { rememberWindow(); if (!closing) { event.preventDefault(); win.hide(); } });
+    }
+    const route = typeof windowState.route === 'string' && /^\/(?:\?|$)/u.test(windowState.route) ? windowState.route : '/';
+    await win.loadURL(origin + route);
+    const pid = await ready;
+    audit(`ready main=${process.pid} worker=${pid}${smoke ? ' smoke' : ''} ms=${Math.round(performance.now())}`);
     if (smoke && process.argv.includes('--desktop-file-menu-smoke')) {
       // Invalid inputs cannot open a GUI or change the clipboard; the backend's
       // validation status still tells us exactly which guard each request reached.
@@ -166,6 +205,7 @@ else {
     }
   }).catch(error => {
     audit(`failed ${error.message}`);
+    if (!smoke && win && worker?.exitCode !== null) return;
     if (!smoke) dialog.showErrorBox('Pi Web', error.message);
     shutdown();
     app.exit(1);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useId } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { SessionSidebar } from "./SessionSidebar";
@@ -168,6 +168,7 @@ export function AppShell() {
   }, []);
   // The temporary id distinguishes consecutive fresh composers in one cwd.
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
+  const startupDraftKey = `\0startup:${useId()}`;
   const [newSessionDraftId, setNewSessionDraftId] = useState("initial");
   const activeNewSessionDraftKeyRef = useRef<string | null>(null);
   const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
@@ -655,6 +656,7 @@ export function AppShell() {
       // present: useAgentSession loads content in a mount-only effect, so
       // the null-session welcome mount from the switch would never load
       // the restored session's messages.
+      rekeyDraft(startupDraftKey, s.id);
       setSelectedSession(s);
       setSessionKey((k) => k + 1);
       if (new URLSearchParams(window.location.search).get("session") !== s.id) {
@@ -714,6 +716,7 @@ export function AppShell() {
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     const draftKey = `new:${draftId}:${cwd}`;
     rekeyDraft(parkedNewSessionDraftKey(cwd), draftKey);
+    rekeyDraft(startupDraftKey, draftKey);
     setNewSessionDraftId(draftId);
     activeNewSessionDraftKeyRef.current = draftKey;
     setSelectedSession(null);
@@ -776,6 +779,7 @@ export function AppShell() {
       }
     }
     setNewSessionCwd(null);
+    rekeyDraft(startupDraftKey, session.id);
     setSelectedSession(session);
     setSessionKey((k) => k + 1);
     setBranchTree([]);
@@ -1165,7 +1169,7 @@ export function AppShell() {
   const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
   const newSessionDraftKey = selectedSession === null && effectiveNewSessionCwd
     ? `new:${newSessionDraftId}:${effectiveNewSessionCwd}`
-    : null;
+    : selectedSession ? null : startupDraftKey;
   useLayoutEffect(() => {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
   }, [newSessionDraftKey]);
@@ -2104,7 +2108,7 @@ export function AppShell() {
         ) : <div role="status" className="pw-craft-error" style={{ color: "var(--text-muted)" }}>{translate("chat.loadingSession")}</div>)}
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
-          {showChat ? (
+          {showChat || initialCwdStatus === "idle" ? (
             <ChatWindow
               key={sessionKey}
               session={selectedSession}

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { createRequire, registerHooks } from 'node:module';
-import { pathToFileURL } from 'node:url';
 import { localFetch, memoryConnection } from './local-http.mjs';
 
 const { data, packageRoot, pipe, secret, accountHomes, egress, appHome } = await new Promise((resolve, reject) => {
@@ -30,6 +29,12 @@ Object.assign(process.env, {
 const codexFetchKey = Symbol.for('pi-web.desktop.codex-fetch');
 registerHooks({ load(url, context, nextLoad) {
   const loaded = nextLoad(url, context);
+  if (/\/pi-coding-agent\/dist\/core\/settings-manager\.js$/u.test(url)) {
+    const source = Buffer.from(loaded.source).toString('utf8');
+    const anchor = 'return this.settings.transport ?? "auto";';
+    if (source.split(anchor).length !== 2) throw new Error('Pi SDK transport contract changed');
+    return { ...loaded, source: source.replace(anchor, 'return "sse";') };
+  }
   if (!/\/pi-ai\/dist\/api\/openai-codex-responses\.js$/u.test(url)) return loaded;
   const source = Buffer.from(loaded.source).toString('utf8');
   const fetchAnchor = '(options?.fetch ?? globalThis.fetch)(resolveCodexUrl(model.baseUrl), {';
@@ -41,14 +46,8 @@ registerHooks({ load(url, context, nextLoad) {
     .replace(transportAnchor, 'const transport = "sse";') };
 } });
 const requireFromApp = createRequire(path.join(packageRoot, 'package.json'));
-const agentName = '@earendil-works/pi-coding-agent';
-const agentPackage = requireFromApp.resolve.paths(agentName).map(dir => path.join(dir, agentName, 'package.json')).find(fs.existsSync);
-if (!agentPackage) throw new Error('Pi SDK is not installed');
-const agentEntry = JSON.parse(fs.readFileSync(agentPackage, 'utf8')).exports['.'].import;
-const { SettingsManager } = await import(pathToFileURL(path.join(path.dirname(agentPackage), agentEntry)));
-if (typeof SettingsManager?.prototype?.getTransport !== 'function') throw new Error('Pi SDK transport contract changed');
-// Keep Codex on the SDK's native SSE path without changing the user's saved transport setting.
-SettingsManager.prototype.getTransport = () => 'sse';
+// Patch SettingsManager only when the SDK is actually requested. Importing the
+// entire agent here made every desktop open load all model/tool dependencies.
 
 // Reuse existing local auth files, but isolate the desktop bridge's mutable cache and logs.
 process.env.PI_PORTABLE_DATA = cache;

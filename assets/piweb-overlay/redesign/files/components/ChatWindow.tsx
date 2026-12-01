@@ -1474,7 +1474,7 @@ function ChatWindowView({ session, searchTarget: externalSearchTarget, onSearchT
       onFollowUp={agentRunning ? handleFollowUp : undefined}
       onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
       isStreaming={sessionBusy}
-      loadingHistory={loading}
+      loadingHistory={loading || (!session && !newSessionCwd)}
       followupStatus={followupStatus}
       model={displayModelValue}
       isAutoModelSelection={isAutoModelSelection}
@@ -1515,13 +1515,6 @@ function ChatWindowView({ session, searchTarget: externalSearchTarget, onSearchT
   // Keep the composer and layout mounted while the cold history loads.
   // Sending stays disabled until the authoritative response arrives.
 
-  if (error) {
-    return (
-      <div className="flex h-full items-center justify-center text-red-400">
-        {error}
-      </div>
-    );
-  }
 
   return (
     <div
@@ -1532,6 +1525,7 @@ function ChatWindowView({ session, searchTarget: externalSearchTarget, onSearchT
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {error && <div role="alert" className="pw-craft-error" style={{ overflowWrap: "anywhere" }}>{error}</div>}
       {isDragOver && (
         <div className="pointer-events-none absolute inset-0 z-50 flex animate-[drop-zone-in_0.15s_ease_both] items-center justify-center bg-[color-mix(in_srgb,var(--accent)_6%,transparent)] backdrop-blur-[1px]">
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
