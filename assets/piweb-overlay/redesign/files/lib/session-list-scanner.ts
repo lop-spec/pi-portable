@@ -85,7 +85,7 @@ function isRecord(value: unknown): value is RawEntry {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const INDEX_FORMAT_VERSION = 2;
+const INDEX_FORMAT_VERSION = 3;
 
 interface PersistState {
 	timer?: ReturnType<typeof setTimeout>;
@@ -324,8 +324,8 @@ function applyEntry(acc: ScanAccumulator, entry: RawEntry): boolean {
 			return typeof name === 'string' && /^(askuserquestion|ask_user(?:_question)?)$/i.test(name);
 		});
 		const reason = message.stopReason;
-		acc.runtimeOutcome = reason === 'error' ? 'failed'
-			: reason === 'aborted' || reason === 'interrupted' || reason === 'length' ? 'stopped'
+		acc.runtimeOutcome = reason === 'error' || reason === 'length' ? 'failed'
+			: reason === 'aborted' || reason === 'interrupted' ? 'stopped'
 			: asksUser ? 'asking'
 			: tools.length > 0 || reason === 'toolUse' ? 'awaiting'
 			: 'completed';

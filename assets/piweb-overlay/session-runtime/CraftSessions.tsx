@@ -74,7 +74,7 @@ export function StatusGlyph({ status }: { status: string }) {
     {status === 'done' || status === 'cancelled' ? <><circle cx="12" cy="12" r="10" fill="currentColor"/>{status === 'done' ? <path d="M8 12l3 3 5-5" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/> : <path d="M9 9l6 6M15 9l-6 6" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round"/>}</> : <><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray={status === 'backlog' ? '6 5' : undefined}/>{status === 'needs-review' && <circle cx="12" cy="12" r="3" fill="currentColor"/>}</>}
   </svg>;
 }
-const runtimeLabels: Record<string, string> = { idle: '未开始', awaiting: '等待处理', running: '运行中', asking: '正在提问', completed: '已完成', stopped: '已停止', failed: '执行失败' };
+const runtimeLabels: Record<string, string> = { idle: '未开始', awaiting: '状态待确认', running: '运行中', asking: '正在提问', completed: '已完成', stopped: '已停止', failed: '执行失败' };
 export function RuntimeGlyph({ state }: { state: string }) {
   return <svg className={`pw-craft-runtime is-${state}`} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {state === 'running' ? <path d="M12 3a9 9 0 1 1-9 9" />

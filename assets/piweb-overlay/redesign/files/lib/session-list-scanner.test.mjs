@@ -113,6 +113,8 @@ test("runtime outcome follows assistant, user, question, stop and persisted scan
   assert.equal(await status(), 'awaiting');
   fs.appendFileSync(path, line({ ...message("s6", "assistant", []), message: { role: 'assistant', content: [], stopReason: 'aborted' } }));
   assert.equal(await status(), 'stopped');
+  fs.appendFileSync(path, line({ ...message("limit", "assistant", []), message: { role: 'assistant', content: [], stopReason: 'length' } }));
+  assert.equal(await status(), 'failed', 'output limit is not an abort');
   fs.appendFileSync(path, line({ ...message("s7", "assistant", []), message: { role: 'assistant', content: [], stopReason: 'error' } }));
   assert.equal(await status(), 'failed');
   await flushSessionScanIndexPersist();

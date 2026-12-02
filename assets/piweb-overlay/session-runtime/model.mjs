@@ -21,7 +21,7 @@ export function isFlagged(records, id) { return records[id]?.flagged === true; }
 export function sessionRuntimeStatus(outcome, running, asking) {
   if (asking) return 'asking';
   if (running) return 'running';
-  if (outcome === 'asking' || outcome === 'awaiting') return 'stopped';
+  if (outcome === 'asking' || outcome === 'awaiting') return 'awaiting';
   return outcome === 'completed' || outcome === 'stopped' || outcome === 'failed' ? outcome : 'idle';
 }
 export function dateGroup(value, now = new Date()) {

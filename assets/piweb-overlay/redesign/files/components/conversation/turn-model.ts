@@ -71,10 +71,32 @@ function turnToolResults(
   return subset;
 }
 
+export type TimelineEnd = { status: "done" | "error" | "stopped"; at?: number } | { status: "unknown"; at?: undefined };
+
+export function findLastAssistantIndex(messages: readonly AgentMessage[], start = 0, end = messages.length): number {
+  for (let i = end - 1; i >= start; i--) {
+    if (messages[i].role === "assistant") return i;
+  }
+  return -1;
+}
+
+export function getTimelineEnd(message: AssistantMessage): TimelineEnd {
+  const { stopReason, timestamp: at } = message;
+  if (stopReason === "aborted" || stopReason === "interrupted") return { status: "stopped", at };
+  if (stopReason === "error" || stopReason === "length") return { status: "error", at };
+  if (stopReason === "stop") return { status: "done", at };
+  if (!stopReason && !message.content.some(block => block.type === "toolCall") &&
+      message.content.some(block => block.type === "image" || (block.type === "text" && block.text.trim()))) {
+    return { status: "done", at }; // Legacy answers without a stop reason.
+  }
+  // A tool request (even with results) is not a turn end, and its timestamp isn't an end time.
+  return { status: "unknown" };
+}
+
 export function buildTurnModel(
   messages: readonly AgentMessage[],
   entryIds: readonly string[],
-  options: { busy: boolean; streaming: boolean },
+  options: { busy: boolean; streaming: boolean; serverRunning?: boolean },
   toolResults: ReadonlyMap<string, ToolResultMessage>,
   previous: ReadonlyMap<string, TurnDescriptor>,
 ): TurnModel {
@@ -91,7 +113,13 @@ export function buildTurnModel(
     const partial = !isMessageGroupAnchor(messages[start]);
     let end = start + 1;
     while (end < messages.length && !isMessageGroupAnchor(messages[end])) end += 1;
-    const live = running && end === messages.length;
+    let live = end === messages.length && running;
+    if (!live && end === messages.length && options.serverRunning) {
+      // The sidebar has an independent server snapshot while this view restores
+      // its stream. Only promote a still-open tail; the poll may lag a real end.
+      const lastAssistant = findLastAssistantIndex(messages, start, end);
+      live = lastAssistant < 0 || getTimelineEnd(messages[lastAssistant] as AssistantMessage).status === "unknown";
+    }
     if (live) hasLiveTurn = true;
     // The timestamp rule looks past this turn up to the next user message: a
     // subagent notification anchors a turn without ending the user's exchange.

@@ -165,7 +165,7 @@ export function groupPhases(activities, live = false, end) {
     // Non-blocking errors stay in details, and the phase is merely "ended".
     const status = waiting ? 'waiting' : live && (last || missing.length) ? 'running'
       : last && end?.status === 'error' ? 'blocked' : last && end?.status === 'stopped' ? 'stopped'
-      : missing.length ? 'unknown' : errors ? 'finished' : 'completed';
+      : (last && end?.status === 'unknown') || missing.length ? 'unknown' : errors ? 'finished' : 'completed';
     return { ...phase, status, errors, toolCount: tools.length };
   });
 }
