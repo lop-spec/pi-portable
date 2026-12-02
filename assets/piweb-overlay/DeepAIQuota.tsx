@@ -25,7 +25,7 @@ export function useDeepAIQuota(enabled: boolean) {
   }, [enabled]);
   return usage;
 }
-const style = { color: 'var(--text-dim)', fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' as const, flexShrink: 0, textTransform: 'none' as const, fontVariantNumeric: 'tabular-nums' as const };
+const style = { color: 'var(--text-dim)', fontSize: 12, fontWeight: 400, whiteSpace: 'nowrap' as const, flexShrink: 0, textTransform: 'none' as const, fontVariantNumeric: 'tabular-nums' as const };
 export function DeepAIProviderQuota({ usage }: { usage: Usage | null }) {
   const label = deepAIProviderQuota(usage);
   return <span data-deepai-balance title={label.title} style={{ ...style, marginLeft: 8 }}>{label.text}</span>;
