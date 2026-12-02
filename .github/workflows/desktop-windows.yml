@@ -54,7 +54,7 @@ jobs:
         if: github.ref_name == 'feat/piweb-desktop-opencode'
         shell: pwsh
         run: |
-          node --experimental-strip-types --test tests/piweb-cline-agent.mjs
+          node --experimental-strip-types --test tests/piweb-cline-agent.mjs tests/piweb-model-switch.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Agent switching contract failed' }
           node tools/patch-piweb-source.mjs --source upstream
           if ($LASTEXITCODE -ne 0) { throw 'Source integration failed' }

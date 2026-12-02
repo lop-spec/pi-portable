@@ -34,6 +34,24 @@ export function integrateSessionExperience({get,set,change,prepend,template}) {
   const names='lib/tool-names.ts';
   change(names,'  return name === "edit" ||','  return name === "edit" || name === "editor" || name.endsWith(".editor") || name.endsWith("_editor") ||');
 
+  change('lib/rpc-manager.ts', 'return { id: model.id, provider: model.provider };', 'return { id: model.id, provider: model.provider, thinkingLevel: this.inner.agent.state?.thinkingLevel ?? "off", activeLeafId: this.inner.sessionManager.getLeafId() };');
+  change('hooks/useAgentSession.ts', '  const [modelError, setModelError] = useState<string | null>(null);', '  const [modelError, setModelError] = useState<string | null>(null);\n  const [modelsLoading, setModelsLoading] = useState(true);');
+  change('hooks/useAgentSession.ts', '    const modelsUrl = (modelCwd ?', '    setModelsLoading(true);\n    try {\n    const modelsUrl = (modelCwd ?');
+  change('hooks/useAgentSession.ts', '      signal?.throwIfAborted();\n    } catch (e) {\n      if (!signal?.aborted', '      signal?.throwIfAborted();\n      if (d.modelError && !d.modelList?.length) throw new Error(d.modelError);\n    } catch (e) {\n      if (!signal?.aborted');
+  change('hooks/useAgentSession.ts', '  }, [isNew, newSessionCwd, session?.cwd]);', '    } finally { if (!signal?.aborted) setModelsLoading(false); }\n  }, [isNew, newSessionCwd, session?.cwd]);');
+  change('hooks/useAgentSession.ts', 'agentRunning, modelNames, modelList, modelError,', 'agentRunning, modelNames, modelList, modelsLoading, modelError,');
+  change('hooks/useAgentSession.ts', 'const selected = await sendAgentCommand<{ provider: string; id: string }>', 'const selected = await sendAgentCommand<{ provider: string; id: string; thinkingLevel?: string; activeLeafId?: string | null }>');
+  change('hooks/useAgentSession.ts', '      // Pi persists model_change synchronously. Reload the canonical session so\n      // the model, thinking level, and active leaf all advance together.\n      modelSwitchPendingRef.current = false;\n      await loadSession(sid);', '      // The command already persisted this change. Update its small authoritative\n      // result without rereading the complete chat history.\n      const resolvedThinking = asConcreteThinkingLevel(selected.thinkingLevel);\n      if (resolvedThinking) setLiveThinkingLevel(resolvedThinking);\n      if (selected.activeLeafId !== undefined) setActiveLeafId(selected.activeLeafId);');
+  change('components/ChatWindow.tsx', 'pendingBash, modelNames, modelList, modelError,', 'pendingBash, modelNames, modelList, modelsLoading, modelError,');
+  change('components/ChatWindow.tsx', '      modelError={modelError}', '      modelError={modelError}\n      modelsLoading={modelsLoading}');
+  change('components/ChatWindow.tsx', 'modelList, modelError, modelScopeWarnings, handleModelChange', 'modelList, modelsLoading, modelError, modelScopeWarnings, handleModelChange');
+  change('components/ChatInput.tsx', '  modelError?: string | null;', '  modelError?: string | null;\n  modelsLoading?: boolean;');
+  change('components/ChatInput.tsx', 'modelNames, modelList, modelError, modelScopeWarnings, onModelChange,', 'modelNames, modelList, modelError, modelsLoading = false, modelScopeWarnings, onModelChange,');
+  change('components/ChatInput.tsx', '            options={modelOptions}', '            options={modelOptions}\n            loading={modelsLoading}\n            error={modelError}');
+  change('components/ModelSelector.tsx', '  busy?: boolean;', '  busy?: boolean;\n  loading?: boolean;\n  error?: string | null;');
+  change('components/ModelSelector.tsx', '  busy = false,', '  busy = false,\n  loading = false,\n  error = null,');
+  change('components/ModelSelector.tsx', '{filter.trim() ? t("chat.noMatchingModels") : t("chat.noAvailableModels")}', '{filter.trim() ? t("chat.noMatchingModels") : loading ? "加载模型中…" : error ? "模型加载失败，重新打开重试" : t("chat.noAvailableModels")}');
+
   const hook='hooks/useAgentSession.ts';
   change(hook,'  const thinkingLevelOverrideRef = useRef<ConcreteThinkingLevel | null>(null);','  const thinkingLevelOverrideRef = useRef<ConcreteThinkingLevel | null>(null);\n  const explicitDraftThinkingRef = useRef(false);');
   change(hook,'    defaultThinkingLevelRef.current = asConcreteThinkingLevel(d.defaultThinkingLevel);','    defaultThinkingLevelRef.current = asConcreteThinkingLevel(d.defaultThinkingLevel);\n    if (isNew && !sessionIdRef.current && !explicitDraftThinkingRef.current && defaultThinkingLevelRef.current) {\n      thinkingLevelOverrideRef.current = defaultThinkingLevelRef.current;\n      setNewSessionThinkingLevel(defaultThinkingLevelRef.current);\n    }');
