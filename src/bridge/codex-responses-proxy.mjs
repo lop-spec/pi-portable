@@ -832,7 +832,6 @@ async function handleResponses(req, res) {
   res.writeHead(upRes.statusCode, out);
   // 客户端半途断开（pi 中止/页面刷新）：吞掉 error 防击穿，并停止继续拉上游流。
   res.on("error", (error) => log(`客户端响应流失败：${String(error?.message || error).slice(0, 120)}`));
-  const chunks = [];
   const tail = createTailRing();
   let finished = false;
   let quotaNotified = false;
@@ -842,16 +841,9 @@ async function handleResponses(req, res) {
     accountUsageMonitor?.notifyModelUse(finalMeta.upstreamAccount);
   };
   res.once("close", notifyQuota); // aborted model calls can still have incurred usage
-  const writeChunk = (chunk) => {
-    const data = Buffer.from(chunk);
-    chunks.push(data);
-    tail.push(data);
-    res.write(data);
-  };
   const finishResponse = () => {
     if (finished) return;
     finished = true;
-    res.end();
     notifyQuota();
     // 流吞吐观测：真实 usage 来自 SSE 尾部的 response.completed，观测失败不影响转发。
     try {
@@ -889,27 +881,28 @@ async function handleResponses(req, res) {
         reasoningOverride: summaryOverride ? `summary:${summaryOverride.from}->${summaryOverride.to}` : "",
       };
       log(`流吞吐：model=${record.requestedModel || "?"}${record.modelFallback ? `→${record.upstreamModel}` : ""} account=${record.upstreamAccount || "?"} attempts=${record.upstreamAttempts} egress=${record.egressKey || "?"}:${record.egressPort} tier=${record.requestedTier || "-"}→${record.upstreamTier || "?"} ttfb=${record.ttfbMs}ms stream=${streamMs}ms outTok=${usage.outputTokens ?? "-"} reas=${usage.reasoningTokens ?? "-"} tok/s=${tokPerSec ?? "-"}`);
-      // priority 额度是否被授予只能从吞吐判(2026-09-02 实测:同分钟 A/B priority 47-57 vs default 27
-      // tok/s;但 46-49 tok/s 的快请求回显也是 "default",回显不可作降级证据)。回显不一致仍
-      // 无条件留痕,措辞只陈述事实,不断言降级。
+      // Record the explicit upstream tier. Throughput also varies with model,
+      // load and output content, so it cannot by itself prove a tier downgrade.
       if (record.requestedTier && record.upstreamTier && record.requestedTier !== record.upstreamTier) {
-        log(`tier 回显不一致：请求 ${record.requestedTier} → 上游回显 ${record.upstreamTier}（是否实际降级以 tok/s 为准）originator=${record.originator || "-"}`);
+        log(`tier 回显不一致：请求 ${record.requestedTier} → 上游回显 ${record.upstreamTier}（仅记录回显，吞吐不能单独证明降级）originator=${record.originator || "-"}`);
       }
       recordMetric(record);
     } catch { /* 观测永不阻断转发 */ }
   };
-  for (const chunk of selected.prefixChunks) writeChunk(chunk);
+  for (const chunk of selected.prefixChunks) { tail.push(chunk); res.write(chunk); }
   if (upRes.readableEnded) {
     finishResponse();
+    res.end();
     return;
   }
-  upRes.on("data", writeChunk);
+  upRes.on("data", chunk => tail.push(chunk));
   upRes.once("end", finishResponse);
   upRes.once("error", (error) => {
     log(`上游响应流失败：${String(error?.message || error).slice(0, 120)}`);
     res.destroy(error);
   });
-  upRes.resume();
+  // Native piping pauses upstream when a slow client cannot accept more data.
+  upRes.pipe(res);
 }
 
 const lifecycle = createRequestLifecycle({
