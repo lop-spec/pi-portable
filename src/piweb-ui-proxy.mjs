@@ -1,6 +1,7 @@
 // Pi Web 会话归档/额度 UI 透明代理。
 // 只改写 HTML、会话目录和显式归档接口；/api/agent 与其它业务请求字节流透传。
 // 本进程不读取 prompt、不保存执行意图、不判断任务完成，也不注入任何消息。
+import { readDeepAIUsage } from "./deepai-usage.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -1435,6 +1436,10 @@ export class PiWebUiProxy {
 
   async handlePublicProxy(request, response) {
     const parsedUrl = new URL(request.url || "/", "http://127.0.0.1");
+    if (request.method === "GET" && parsedUrl.pathname === "/__pi_deepai_usage") {
+      const usage = await readDeepAIUsage(this.agentDir);
+      return this.jsonResponse(response, 200, usage, { "Cache-Control": "no-store" });
+    }
     if (request.method === "GET" && PIWEB_ARCHIVE_UI_PATH_RE.test(parsedUrl.pathname)) return this.serveArchiveUi(request, response, parsedUrl);
     if (request.method === "POST" && parsedUrl.pathname === PIWEB_UI_EVENT_PATH) return this.handleUiEvent(request, response);
     if (request.method === "GET" && parsedUrl.pathname === PIWEB_ACCOUNT_USAGE_PATH) return this.handleAccountUsageProxy(response, parsedUrl);

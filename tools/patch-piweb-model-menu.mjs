@@ -5,6 +5,8 @@
 export function integrateModelMenu({ set, change, prepend, template }) {
   set('lib/portable-model-menu.mjs', template('portable-model-menu.mjs'));
   set('components/PortableModelList.tsx', template('PortableModelList.tsx'));
+  set('components/DeepAIQuota.tsx', template('DeepAIQuota.tsx'));
+  set('lib/deepai-quota.mjs', template('deepai-quota.mjs'));
   set('app/api/model-menu/route.ts', template('portable-model-menu-route.ts'));
   const selector = 'components/ModelSelector.tsx';
   prepend(selector, 'import { PortableModelList } from "./PortableModelList";\n');

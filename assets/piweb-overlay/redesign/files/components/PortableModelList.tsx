@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { hideModel, modelMenuKey, normalizeModelMenu, pinModel, placeNestedPanel, placeSidePanel, splitModelMenu } from "@/lib/portable-model-menu.mjs";
 import type { ModelSelectorOption } from "./ModelSelector";
+import { DeepAIModelQuota, DeepAIProviderQuota, useDeepAIQuota } from "./DeepAIQuota";
 
 declare global {
   interface Window {
@@ -127,6 +128,7 @@ interface PortableModelListProps {
 
 export function PortableModelList({ options, filtered, filterActive, isMobile, hasClear, isActive, renderOption }: PortableModelListProps) {
   const { menu, togglePin, toggleHidden } = useModelMenu();
+  const deepAIUsage = useDeepAIQuota(options.some(option => option.provider === 'deepai-code'));
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreRect, setMoreRect] = useState<{ top: number; bottom: number; left: number; right: number } | null>(null);
   const [hiddenOpen, setHiddenOpen] = useState(false);
@@ -143,6 +145,7 @@ export function PortableModelList({ options, filtered, filterActive, isMobile, h
     const hideLabel = isHidden ? "取消隐藏（放回更多模型）" : "隐藏（放进更多模型里的隐藏模型）";
     return renderOption(option, (
       <>
+        {option.provider === 'deepai-code' && <DeepAIModelQuota usage={deepAIUsage} id={option.modelId} />}
         <RowAction first accent={isPinned} pressed={isPinned} className={isPinned ? "is-pinned" : ""} label={isPinned ? "移出主力（放进更多模型）" : "设为主力（直接显示在列表里）"} onToggle={() => void togglePin(key)}><StarIcon filled={isPinned} /></RowAction>
         {!isPinned && !split.fallback && <RowAction first={false} accent={false} pressed={isHidden} className="pw-model-hide" label={hideLabel} onToggle={() => void toggleHidden(key)}>{isHidden ? <EyeIcon /> : <EyeOffIcon />}</RowAction>}
       </>
@@ -150,7 +153,7 @@ export function PortableModelList({ options, filtered, filterActive, isMobile, h
   };
   const groups = (list: ModelSelectorOption[], leadBorder: boolean, dense = false, onRowEnter?: () => void) => groupByProvider(list).map((group, index, all) => (
     <div key={group.provider}>
-      {all.length > 1 && <div className={groupClass(index > 0 || leadBorder, dense)}>{group.provider}</div>}
+      {(all.length > 1 || group.provider === 'deepai-code') && <div className={groupClass(index > 0 || leadBorder, dense)}>{group.provider}{group.provider === 'deepai-code' && <DeepAIProviderQuota usage={deepAIUsage} />}</div>}
       {group.options.map((option) => <div key={modelMenuKey(option)} onMouseEnter={onRowEnter}>{row(option)}</div>)}
     </div>
   ));
