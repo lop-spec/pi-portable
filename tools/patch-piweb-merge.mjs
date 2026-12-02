@@ -24,7 +24,7 @@ export function integrateMerge({ get, set, change, prepend, template }) {
   // 4. AppShell：发布会话快照、响应「打开会话 / 新建会话」事件，顶栏下挂标签栏。
   const shell = 'components/AppShell.tsx';
   prepend(shell, 'import { SessionTabs } from "./SessionTabs";\nimport { NEW_SESSION_EVENT, OPEN_SESSION_EVENT, publishPortableSessions, useWindowEvent } from "@/lib/portable-session-store";\n');
-  change(shell, '  const showPlaceholder = initialSessionRestored && !showChat;', `  const showPlaceholder = initialSessionRestored && !showChat;
+  change(shell, '  const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;', `  const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
   const portableDraftOpen = selectedSession === null && effectiveNewSessionCwd !== null;
   useEffect(() => {
     publishPortableSessions({ sessions: sessionsWithSelection, running: runningSessionIds, selectedId: selectedSession?.id ?? null, draftOpen: portableDraftOpen });

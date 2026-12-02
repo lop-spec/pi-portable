@@ -84,6 +84,9 @@ test('integration wires the agent into the session, the prompt and the composer'
   for (const name of ['lib/cline-bridge.ts', 'lib/cline-prompt-cache.ts', 'lib/cline-agent.ts', 'lib/portable-agent-choice.ts', 'components/PortableAgentSwitch.tsx', 'app/api/cline-agent/route.ts']) {
     assert.ok(files.has(name), `${name} is generated`);
   }
+  const shell = files.get('components/AppShell.tsx');
+  assert.doesNotMatch(shell, /workspace\.opening|workspace\.getStarted|showPlaceholder/, 'cwd validation never replaces the conversation with a startup screen');
+  assert.match(shell, /rekeyDraft\(startupDraftKey, `new:\$\{draftId\}:\$\{data\.cwd\}`\)/, 'early typing moves into the validated workspace draft');
   assert.match(files.get('hooks/useAgentSession.ts'), /const modelCwd[^\n]*\n\s+if \(!modelCwd\) return;/, 'the early composer does not query models using the backend directory');
   const rpc = files.get('lib/rpc-manager.ts');
   assert.equal(count(rpc, 'createClineAgent(sessionCwd)'), 1);
