@@ -58,16 +58,21 @@ export async function localFetch(source, init, endpoint, { extraHeaders = {}, ho
       for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
         if (!excluded.has(incoming.rawHeaders[i].toLowerCase())) output.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
       }
+      const empty = request.method === 'HEAD' || [204, 205, 304].includes(incoming.statusCode);
       let stream = incoming;
       const decode = { gzip: createGunzip, br: createBrotliDecompress, deflate: createUnzip }[output.get('content-encoding')];
-      if (decode) {
+      // HEAD and no-content statuses describe the encoded representation but
+      // carry no compressed bytes. Decoding them emits an unhandled EOF error.
+      if (decode && !empty) {
         stream = decode();
         incoming.on('error', err => stream.destroy(err)).pipe(stream);
         stream.once('close', () => { if (!incoming.complete) incoming.destroy(); });
         output.delete('content-encoding'); output.delete('content-length');
       }
-      const empty = request.method === 'HEAD' || [204, 205, 304].includes(incoming.statusCode);
-      if (empty) stream.resume();
+      if (empty) {
+        incoming.once('error', error => outgoing.destroy(error));
+        incoming.resume();
+      }
       const result = new Response(empty ? null : Readable.toWeb(stream), { status: incoming.statusCode, statusText: incoming.statusMessage, headers: output });
       if (!empty) stream.once('close', () => { if (!incoming.complete) outgoing.destroy(); });
       resolve(result);
