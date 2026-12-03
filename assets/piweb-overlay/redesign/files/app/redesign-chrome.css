@@ -753,3 +753,8 @@
 /* 手机：工具预设菜单较宽，改为相对整张输入卡定位（卡片上方、左对齐），避免从第二行的按钮处向右溢出屏幕 */
 .pw-composer-wrap.is-mobile .pw-composer-extras .pw-composer-dropdown { position: static; }
 .pw-composer-wrap.is-mobile .pw-composer-menu.is-wide { min-width: min(300px, calc(100vw - 48px)); }
+
+.pw-freehand-host { position: fixed; inset: 0; z-index: 2147483000; background: var(--pw-bg, #17181c); }
+.pw-freehand-bar { height: 42px; display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--pw-bg, #17181c); color: var(--pw-text, #ececec); border-bottom: 1px solid var(--pw-border, #34343a); }
+.pw-freehand-bar button, .pw-freehand-error button { background: var(--pw-bg-elevated, #26262b); color: var(--pw-text, #ececec); border: 1px solid var(--pw-border, #4b4b50); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+.pw-freehand-error { margin: 40px auto; max-width: 490px; padding: 0 16px; }

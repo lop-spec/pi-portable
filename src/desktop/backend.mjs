@@ -7,7 +7,7 @@ import { localFetch, memoryConnection } from './local-http.mjs';
 
 import { forwardGoalRequest, GOAL_KEY_HEADER, goalKeyMatches } from './goal-execution.mjs';
 
-const { data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome } = await new Promise((resolve, reject) => {
+const { data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome, freehand } = await new Promise((resolve, reject) => {
   process.once('message', resolve);
   process.once('disconnect', reject);
 });
@@ -23,6 +23,7 @@ Object.assign(process.env, {
   PI_PORTABLE_HOME: appHome, PI_PORTABLE_DATA: cache, PI_CODING_AGENT_DIR: agentDir,
   PI_WEB_HOSTNAME: 'piweb.invalid', PI_DESKTOP_INTERNAL_BRIDGE: '1',
   PI_WEB_PASSWORD: '', CODEX_PROXY_PORT: '8794',
+  PI_WEB_FREEHAND: freehand === true ? '1' : '0',
   CODEX_FOLLOW_SYSTEM_PROXY: '0', CODEX_UPSTREAM_PROXY_HOST: '127.0.0.1',
   CODEX_UPSTREAM_PROXY_PORT: String(egress), CODEX_EGRESS_FALLBACK_PORTS: '',
   // No discovery through the old runtime and no direct fallback on offline startup.

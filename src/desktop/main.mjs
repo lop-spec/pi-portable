@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { desktopMutationOrigin, localFetch, waitForBackend } from './local-http.mjs';
 import { installDesktopLinks } from './links.mjs';
 import { goalFetch, isGoalUrl } from './goal-transport.mjs';
+import { createFreehandView, FREEHAND_CONTROL } from './freehand-view.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const smoke = process.argv.includes('--desktop-smoke');
@@ -25,6 +26,7 @@ catch (error) {
   throw error;
 }
 const { data, packageRoot, node, accountHomes, egress = 10808 } = config;
+const freehand = config.freehand === true;
 for (const dir of [data, packageRoot, node, ...[accountHomes].filter(Boolean)]) if (!path.isAbsolute(dir) || !fs.existsSync(dir)) throw new Error('Pi Web 桌面版配置路径不存在');
 if (!Number.isInteger(egress) || egress < 1 || egress > 65535) throw new Error('代理配置无效');
 const origin = 'https://piweb.invalid';
@@ -76,7 +78,7 @@ async function startWorker() {
       }
     });
   });
-  worker.send({ data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome });
+  worker.send({ data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome, freehand });
   return ready;
 }
 function shutdown() {
@@ -101,6 +103,7 @@ else {
     Menu.setApplicationMenu(null); // remove the native File/Edit/View row, not the window title bar
     win = new BrowserWindow({ title: 'Pi Web', width: 1160, height: 800, ...bounds, backgroundColor: '#17181c', show: false,
       webPreferences: { partition: 'persist:piweb', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: false, ...(smoke ? { offscreen: true } : {}) } });
+    const freehandControl = freehand ? createFreehandView(win, origin) : null;
     const contents = win.webContents;
     const session = contents.session;
     // Discard only the obsolete PWA layer, never cookies, drafts or localStorage.
@@ -111,6 +114,7 @@ else {
     session.protocol.handle('https', async (request) => {
       if (isGoalUrl(request.url)) return goalFetch(request);
       if (!allowedUrl(request.url)) return new Response(null, { status: 403 });
+      if (freehandControl && new URL(request.url).pathname === FREEHAND_CONTROL) return freehandControl(request);
       const extraHeaders = { 'x-pi-desktop-key': secret };
       const mutationOrigin = desktopMutationOrigin(request, origin);
       if (mutationOrigin) extraHeaders.origin = mutationOrigin;
