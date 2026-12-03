@@ -1,4 +1,4 @@
-"""Read the same local profile as Pi without loading its tools or altering Freehand's session prompt on disk."""
+"""Use Pi's current rule sources, on-demand command index and shared file memory."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -17,6 +17,7 @@ VIEW = '<!-- pi-memory-v1 '
 SEP = '\n' + VIEW
 TEST = '【测试任务】'
 TOOL_ROOT = re.compile(r'^- 本机事务工具根：[ \t]*`([^`]+)`', re.M)
+RULE_ROOT = re.compile(r'^前缀[ \t]+`([^`]+)`', re.M)
 RULE_FILES = ('AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD')
 
 
@@ -49,16 +50,6 @@ def sources() -> Sources | None:
     worker = os.environ.get('FREEHAND_PI_MODEL_WORKER')
     writer = Path(worker).with_name('shared-memory.mjs') if worker and Path(worker).is_absolute() else None
     return Sources(data / '.pi' / 'agent', node, writer)
-
-
-def skill_roots() -> list[Path]:
-    shared = sources()
-    if shared is None:
-        return []
-    path = shared.rule_file()
-    canonical = path.resolve() if path else None
-    personal = canonical.parent.parent if canonical and canonical.parent.name.lower() in ('.claude', '.agents') else Path.home()
-    return [personal / '.claude' / 'skills', personal / '.agents' / 'skills', shared.agent / 'skills']
 
 
 def _user_text(text: str) -> str:
@@ -164,24 +155,19 @@ def interactive_turn(agent, text):
     if shared is None:
         yield
         return
-    from freehand import session
-
     path = shared.rule_file()
     rules = path.read_text(encoding='utf-8-sig') if path else ''
-    if path and session.user_file() and path.resolve() == session.user_file().resolve():
-        rules = ''  # the user's Freehand AGENTS.md already points to the same source
     original = agent.prompt
     user = _user_text(text)
     turn = Turn(shared, _first_text(agent, user), user)
-    cwd = Path(agent.cfg.get('workdir') or Path.cwd())
-    listed = session.skills(cwd, project=agent.cfg.get('project_instructions', True) is not False)
     parts = []
     if rules.strip():
         parts.append(f'<shared_user_rules path="{path.as_posix()}">\n{rules.strip()}\n</shared_user_rules>')
-        parts.append('共用规则按原路径查阅；按需规则只在任务匹配时从正本读取。明确限定 Pi、Claude 或其插件的条款不套给 Freehand；不假称这些工具可用。')
-    if listed:
-        rows = '\n'.join(f"- {s['name']}: {s['description']} ({Path(s['path']).as_posix()})" for s in listed)
-        parts.append(f'<skills>\n任务匹配时从所列路径读 SKILL.md，引用的相对路径以该文件目录为基准。\n{rows}\n</skills>')
+        parts.append('按需规则按上面的前缀读取正本；明确限定 Pi、Claude 或其插件的条款不套给 Freehand。')
+    if (match := RULE_ROOT.search(rules)):
+        index = Path(match[1]) / 'rules-ondemand' / 'tools-on-demand.md'
+        if index.is_absolute() and index.is_file():
+            parts.append(f'需要本机工具时读 `{index.as_posix()}`，用 Bash 调用已有 CLI 或脚本。沿用各入口的权限和确认，不另装工具，也不自动加载 Pi 的技能或会话工具。')
     if (match := TOOL_ROOT.search(rules)):
         script = Path(match[1]) / 'memory-search.mjs'
         if script.is_absolute() and script.is_file():

@@ -94,12 +94,6 @@ for name in ('server.py', 'control.py'):
 
 # Desktop only: resolve live shared assets at the start of each user turn,
 # including in resumed sessions. Don't copy rules into the transcript or prompt.md.
-replace('session.py', '    dirs = [auth.home() / "skills"]',
-        '    from freehand import desktop_shared\n    dirs = [*desktop_shared.skill_roots(), auth.home() / "skills"]')
-replace('session.py', '            dirs += [base / ".agents" / "skills", base / ".freehand" / "skills"]',
-        '            dirs += [base / ".claude" / "skills", base / ".pi" / "skills", base / ".agents" / "skills", base / ".freehand" / "skills"]')
-replace('session.py', '    listed = skills(cwd, project)\n',
-        '    from freehand import desktop_shared\n    listed = [] if desktop_shared.sources() else skills(cwd, project)\n')
 replace('runtime/agent.py', '        self.prompt: str = ""\n',
         '        self.prompt: str = ""\n        self._desktop_turn = None\n')
 replace('runtime/agent.py', '            status, summary = self.run_turn(interactive=True)\n',

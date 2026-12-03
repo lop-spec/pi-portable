@@ -41,16 +41,23 @@ with tempfile.TemporaryDirectory(prefix='freehand-shared-') as tmp, ThreadingHTT
     fh, pi, work = [root / p for p in ('freehand', 'pi', 'untrusted-project')]
     agent = pi / 'data/.pi/agent'
     ext = agent / 'extensions'
-    skill = agent / 'skills/shared-rule-check'
-    for dir in (fh, pi, work, ext, skill):
+    old_skill = agent / 'skills/should-not-be-imported'
+    native_skill = fh / 'skills/native-freehand-skill'
+    rules_dir = root / 'shared/rules-ondemand'
+    tools_dir = root / 'tools'
+    for dir in (fh, pi, work, ext, old_skill, native_skill, rules_dir, tools_dir):
         dir.mkdir(parents=True, exist_ok=True)
     os.environ.update(FREEHAND_HOME=str(fh), FREEHAND_PI_WEB_PROFILE=str(pi),
                       FREEHAND_PI_MODEL_WORKER=str(Path(sys.argv[1]).resolve().with_name('model-worker.mjs')))
     node = Path(shutil.which('node.exe')).resolve()
     rules = agent / 'AGENTS.md'
-    rules.write_text('SHARED_POLICY_A\n', encoding='utf-8')
+    targets = f'前缀 `{rules_dir.parent.as_posix()}/`。\n- 本机事务工具根：`{tools_dir.as_posix()}`。\n'
+    rules.write_text('SHARED_POLICY_A\n' + targets, encoding='utf-8')
+    (rules_dir / 'tools-on-demand.md').write_text('ON_DEMAND_BODY_NOT_PRELOADED', encoding='utf-8')
+    (tools_dir / 'memory-search.mjs').touch()
     (work / 'AGENTS.md').write_text('UNTRUSTED_LOCAL_POLICY\n', encoding='utf-8')
-    (skill / 'SKILL.md').write_text('---\nname: shared-rule-check\ndescription: Native skills are live.\n---\n', encoding='utf-8')
+    (old_skill / 'SKILL.md').write_text('---\nname: should-not-be-imported\n---\n', encoding='utf-8')
+    (native_skill / 'SKILL.md').write_text('---\nname: native-freehand-skill\n---\n', encoding='utf-8')
     (pi / 'desktop.json').write_text(json.dumps({'data': str(pi / 'data'), 'node': str(node)}), encoding='utf-8')
     (ext / 'lop-memory-inject.ts').write_text('''import fs from 'node:fs';
 export async function commitSharedMemory({ final, agentDir }) {
@@ -73,11 +80,14 @@ export async function commitSharedMemory({ final, agentDir }) {
         assert ''.join(stream) == 'Visible Freehand answer.'
         assert 'pi-memory-v1' not in a.h.joinpath('transcript.json').read_text(encoding='utf-8')
         first = str(LocalModel.requests[-1]['messages'][0])
-        assert 'SHARED_POLICY_A' in first and 'shared-rule-check' in first and 'UNTRUSTED_LOCAL_POLICY' not in first
+        assert 'SHARED_POLICY_A' in first and (rules_dir / 'tools-on-demand.md').as_posix() in first
+        assert (tools_dir / 'memory-search.mjs').as_posix() in first and 'ON_DEMAND_BODY_NOT_PRELOADED' not in first
+        assert [s['name'] for s in session.skills(work, project=False)] == ['native-freehand-skill']
+        assert 'should-not-be-imported' not in first and 'UNTRUSTED_LOCAL_POLICY' not in first
         assert not (agent / 'writer-called.json').exists()
         # Resuming the same test session must keep it excluded and see edits.
         a.h.joinpath('messages.json').write_text('[{"text":"\\u3010\\u6d4b\\u8bd5\\u4efb\\u52a1\\u3011 fixture"}]', encoding='utf-8')
-        rules.write_text('SHARED_POLICY_B\n', encoding='utf-8')
+        rules.write_text('SHARED_POLICY_B\n' + targets, encoding='utf-8')
         a.submit('Check the updated prompt for this isolated turn.')
         second = str(LocalModel.requests[-1]['messages'][0])
         assert 'SHARED_POLICY_B' in second and 'SHARED_POLICY_A' not in second
@@ -90,4 +100,4 @@ export async function commitSharedMemory({ final, agentDir }) {
         assert 'shared_memory' in a.h.joinpath('log/journal.jsonl').read_text(encoding='utf-8')
     finally:
         model.shutdown()
-print('PASS live rules and skills, reload in the same session, trust boundary, screened memory and native writer dispatch')
+print('PASS live rules and on-demand CLI paths, reload, native skill isolation and shared memory dispatch')
