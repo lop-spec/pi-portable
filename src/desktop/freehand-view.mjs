@@ -1,4 +1,5 @@
-import { WebContentsView, shell } from 'electron';
+import { BrowserWindow, WebContentsView, shell } from 'electron';
+import { installDesktopLinks } from './links.mjs';
 import { FREEHAND_CONTROL, FREEHAND_ORIGIN, bootstrapFreehandScript, forwardFreehand, freehandFolder, samePiControl, startFreehand } from './freehand-runtime.mjs';
 
 const owns = value => { try { return new URL(value).origin === FREEHAND_ORIGIN; } catch { return false; } };
@@ -44,15 +45,15 @@ export function createFreehandView(win, piOrigin, { start = startFreehand, folde
       try { return await forwardFreehand(request, target); }
       catch { return reply(502, { error: 'Freehand 本机服务未响应' }); }
     });
-    contents.on('will-navigate', event => { if (!owns(event.url)) event.preventDefault(); });
-    contents.setWindowOpenHandler(({ url }) => {
-      if (owns(url)) return { action: 'allow', overrideBrowserWindowOptions: { parent: win, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } };
-      try {
-        const safe = new URL(url);
-        if (['http:', 'https:'].includes(safe.protocol) && !safe.username && !safe.password) void Promise.resolve(openExternal(url)).catch(() => {});
-      } catch { /* invalid or non-HTTP link */ }
-      return { action: 'deny' };
-    });
+    const links = { origin: FREEHAND_ORIGIN, openExternal, onError: () => {}, openLocal };
+    async function openLocal(url) {
+      const preview = new BrowserWindow({ parent: win, show: false,
+        webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: false, plugins: true } });
+      installDesktopLinks(preview.webContents, links);
+      try { await preview.loadURL(url); if (!preview.isDestroyed()) preview.show(); }
+      catch (error) { if (!preview.isDestroyed()) preview.destroy(); throw error; }
+    }
+    installDesktopLinks(contents, links);
     view.setVisible(false);
     resize();
     win.contentView.addChildView(view);

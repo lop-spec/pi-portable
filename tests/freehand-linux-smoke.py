@@ -3,12 +3,43 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
+import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
-with tempfile.TemporaryDirectory(prefix="piweb-freehand-") as root:
-    os.environ["FREEHAND_HOME"] = f"{root}/home"
+class LocalChat(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != '/v1/chat/completions':
+            self.send_error(404)
+            return
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        message = {"role": "assistant", "content": "Native Freehand CI reply"}
+        metadata = {"id": "test-chat", "model": "fixture-chat", "created": 0}
+        if payload.get("stream"):
+            event = {**metadata, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": message, "finish_reason": "stop"}]}
+            body = ("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode()
+            content_type = "text/event-stream"
+        else:
+            reply = {**metadata, "object": "chat.completion", "choices": [{"index": 0, "message": message, "finish_reason": "stop"}]}
+            body = json.dumps(reply).encode()
+            content_type = "application/json"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+with tempfile.TemporaryDirectory(prefix="piweb-freehand-") as root, ThreadingHTTPServer(('127.0.0.1', 0), LocalChat) as model:
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    home = Path(root) / "home"
+    home.mkdir()
+    os.environ["FREEHAND_HOME"] = str(home)
+    (home / "config.json").write_text(json.dumps({"provider": "openai-chat", "auth": "none", "model": "fixture-chat",
+        "api_base": f"http://127.0.0.1:{model.server_port}/v1", "session_titles": "off", "progress_updates": False}))
     workspace = Path(root) / "workspace"
     workspace.mkdir()
     cli = "/opt/freehand/bin/freehand"
@@ -35,7 +66,18 @@ with tempfile.TemporaryDirectory(prefix="piweb-freehand-") as root:
         result = call(f"/api/sessions/{sid}/shell", {"command": "printf 'native freehand\\n' > marker && cat marker", "share": False})
         assert "native freehand" in result["output"], result
         assert (workspace / "marker").read_text() == "native freehand\n"
-        assert (Path(os.environ["FREEHAND_HOME"]) / "sessions" / sid / "transcript.json").is_file()
+        call(f"/api/sessions/{sid}/message", {"text": "【测试任务】reply briefly"})
+        transcript = home / "sessions" / sid / "transcript.json"
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            try:
+                if "Native Freehand CI reply" in transcript.read_text():
+                    break
+            except FileNotFoundError:
+                pass
+            time.sleep(0.1)
+        else:
+            raise AssertionError("The local model reply never reached Freehand's transcript")
     finally:
         call("/api/shutdown", {})
 print("PASS: original Freehand workbench, native session, Bash and transcript")
