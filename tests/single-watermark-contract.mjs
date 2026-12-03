@@ -158,8 +158,18 @@ for (const n of [2000, 128000, 799999]) {
   const f = fixture(); await f.emit('tool_execution_start', f.tool);
   assert.equal(f.requests.length, 1); assert.equal(f.requests[0].level, 'xhigh');
   assert.ok(!JSON.stringify(f.requests[0].prep).includes(f.tool.toolCallId), 'inflight tool remains outside summarized prefix');
-  f.message('user', 'TAIL_MUST_SURVIVE'); f.finish(); await until(() => f.sent.length === 1, 'apply and resume');
-  assert.deepEqual(f.metrics(), { aborts: 1, compacts: 1, fallback: 0 }); assert.deepEqual(f.sent, ['continue']);
+  f.add({ type: 'message', message: { role: 'toolResult', toolCallId: f.tool.toolCallId, toolName: f.tool.toolName,
+    content: [{ type: 'text', text: 'TAIL_MUST_SURVIVE' }], isError: false, timestamp: Date.now() } });
+  f.finish(); await until(() => f.logs.some(e => e.event === 'ready'), 'ready without interrupting');
+  const gate = { type: 'turn_end', outcome: 'completed', entries: [] };
+  assert.equal(await f.emit('turn_end', { ...gate, outcome: 'aborted' }), undefined, 'explicit cancellation is respected');
+  assert.equal(await f.emit('turn_end', { ...gate, entries: [{ type: 'compaction' }] }), undefined, 'another compaction gets priority');
+  assert.ok(!f.logs.some(e => e.event === 'handed_off'), 'no persistence before a real commit');
+  const boundary = await f.emit('turn_end', gate);
+  assert.equal(boundary.continue, undefined); assert.equal(boundary.entries.length, 1);
+  f.add(boundary.entries[0]); await f.emit('turn_start');
+  assert.equal(f.logs.filter(e => e.event === 'handed_off').length, 1);
+  assert.deepEqual(f.metrics(), { aborts: 0, compacts: 0, fallback: 0 }); assert.deepEqual(f.sent, []);
   const rebuilt = JSON.stringify(sdk.buildSessionContext(f.branch).messages);
   assert.ok(rebuilt.includes('TAIL_MUST_SURVIVE')); assert.ok(rebuilt.includes(f.tool.toolCallId)); assert.deepEqual(f.errors, []);
 }
@@ -189,4 +199,4 @@ for (const level of ['high', 'xhigh', 'max']) {
   await f.emit('tool_execution_start', f.tool); await until(() => f.logs.some(e => e.event === 'failed'), 'visible failure');
   assert.equal(f.metrics().compacts, 0); assert.equal(f.branch.filter(e => e.type === 'compaction').length, 0);
 }
-console.log('PASS real extension: inclusive 800K, no overrides, completed turns/tool boundary, abort/apply/resume, queue, invalidation, failure, overflow tier');
+console.log('PASS real extension: inclusive 800K, no overrides, completed turns/tool boundary, non-interrupting boundary, queue, invalidation, failure, overflow tier');

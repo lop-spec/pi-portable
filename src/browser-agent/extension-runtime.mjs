@@ -199,7 +199,11 @@ export class ExtensionBrowserRuntime {
           }
           i+=values.length-1;if(stop)break;
         }else done.push({head,action:s.action,result:await this.execute(s,meta)});
-      } catch(error) { done.push({head,action:s.action,error:error.message,code:error.code}); stop=`第 ${i+1} 步失败，后续 ${steps.length-i-1} 步未执行`; break; }
+      } catch(error) {
+        done.push({head,action:s.action,error:error.message,code:error.code});
+        stop=error.code==='PI_BATCH_CHANGED' ? `页面已变化，从第 ${i+1} 步起未执行（共 ${steps.length-i} 步）` : `第 ${i+1} 步失败，后续 ${steps.length-i-1} 步未执行`;
+        break;
+      }
       if(navigation||thorium){base=null;continue;}
       if(i===steps.length-1)break;
       let now;
@@ -209,12 +213,21 @@ export class ExtensionBrowserRuntime {
     // 中间的导航/点击/输入步骤只留页面网址和标题，页面快照只给最后执行的一步；读取步骤原样保留。
     const content=[],texts=[],lastOk=done.findLastIndex(d=>!d.error);
     done.forEach((d,index)=>{
-      if(d.error){texts.push(`${d.head}\n失败：${d.error}`);return;}
+      if(d.error){texts.push(`${d.head}\n${d.code==='PI_BATCH_CHANGED'?'跳过：页面已变化，本步未执行':`失败：${d.error}`}`);return;}
       const full=index===lastOk||BATCH_READS.has(d.action);
       const parts=[];
       for(const item of d.result.content||[]) {
         if(item.type!=='text'){if(full)content.push(item);continue;}
-        parts.push(full?item.text:(item.text.match(/^- Page (URL|Title):.*$/gm)||['完成']).join('\n'));
+        if(full){parts.push(item.text);continue;}
+        let pageLines=item.text.match(/^- Page (URL|Title):.*$/gm);
+        if(!pageLines&&thorium&&['click','type','press'].includes(d.action)) {
+          const value=item.text.match(/^### Result\r?\n([^\r\n]+)/m)?.[1];
+          if(value)try {
+            const {url,title}=JSON.parse(value)??{};
+            if(typeof url==='string'&&typeof title==='string')pageLines=[`- Page URL: ${url}`,`- Page Title: ${title.replace(/[\r\n]+/g,' ')}`];
+          } catch {}
+        }
+        parts.push((pageLines||['完成']).join('\n'));
       }
       texts.push(`${d.head}\n${parts.join('\n')}`);
     });

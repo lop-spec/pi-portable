@@ -234,10 +234,18 @@ function fixture({ tokens = 128000, claimed = false, empty = false, idle = false
   const f = fixture({ claimed: true, tokens: 127999 });
   await f.emit('tool_execution_start', f.currentTool); assert.equal(f.requests.length, 0);
   f.setTokens(128000); await f.emit('tool_execution_start', f.currentTool); assert.equal(f.requests.length, 1);
-  f.finish(); await until(() => f.sent.length === 1, 'native continue');
-  assert.deepEqual(f.metrics(), { aborts: 1, compacts: 1, synchronousFallbacks: 0 });
-  assert.deepEqual(f.sent, ['continue']); assert.equal(f.errors.length, 0);
-  console.log('PASS: exact 128000 threshold, upstream abort/compact/persist/continue exactly once');
+  f.finish(); await until(() => f.logs.some(e => e.event === 'ready'), 'async summary ready');
+  assert.deepEqual(f.metrics(), { aborts: 0, compacts: 0, synchronousFallbacks: 0 });
+  f.add({ type: 'message', message: { role: 'toolResult', toolCallId: f.currentTool.toolCallId, toolName: f.currentTool.toolName,
+    content: [{ type: 'text', text: 'TOOL_RETURNED_NORMALLY' }], isError: false, timestamp: Date.now() } });
+  const draft = await f.emit('turn_end', { type: 'turn_end', outcome: 'completed', entries: [] });
+  assert.equal(draft.entries[0].type, 'compaction');
+  assert.equal(draft.continue, undefined);
+  f.add(draft.entries[0]); await f.emit('turn_start');
+  assert.equal(f.logs.filter(e => e.event === 'handed_off').length, 1);
+  assert.ok(JSON.stringify(sdk.buildSessionContext(f.branch).messages).includes('TOOL_RETURNED_NORMALLY'));
+  assert.deepEqual(f.sent, []); assert.equal(f.errors.length, 0);
+  console.log('PASS: exact 128000 threshold; ready summary applies after the current tools, with no abort or resend');
 }
 {
   const f = fixture({ empty: true });

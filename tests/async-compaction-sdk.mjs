@@ -21,6 +21,8 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-async-sdk-'));
 const originalFetch = globalThis.fetch;
 globalThis.fetch = () => { throw Error('Offline acceptance attempted network'); };
 const delay = ms => new Promise(r => setTimeout(r, ms));
+const systemText = ctx => ctx.systemPrompt ?? (ctx.messages[0]?.role === 'system'
+  ? (typeof ctx.messages[0].content === 'string' ? ctx.messages[0].content : ctx.messages[0].content.map(part => part.text ?? '').join('\n\n')) : '');
 async function until(fn, label) { for (let i = 0; i < 500; i++) { if (fn()) return; await delay(10); } throw Error('Timed out: ' + label); }
 function msg(model, content, stopReason = 'stop', tokens = 5000) {
   return { role: 'assistant', provider: model.provider, model: model.id, api: model.api, timestamp: Date.now(), stopReason, content,
@@ -56,7 +58,9 @@ try {
     assert.equal(captured.length, Number(history) + Number(prefix), label + ': no extra model calls');
     assert.equal(captured.length, baseline.length);
     for (let i = 0; i < captured.length; i++) {
-      assert.equal(captured[i].context.systemPrompt, [baseline[i].context.systemPrompt, mod.SUMMARY_INSTRUCTIONS].filter(Boolean).join('\n\n'));
+      const baselineText = captured[i].context.systemPrompt !== undefined
+        ? baseline[i].context.systemPrompt : systemText(baseline[i].context);
+      assert.equal(systemText(captured[i].context), [baselineText, mod.SUMMARY_INSTRUCTIONS].filter(Boolean).join('\n\n'));
       // Contract/delivery checks only: deterministic streams cannot prove model compliance.
       for (const clause of [
         'omitted content does not mean the read failed or was truncated',
@@ -64,8 +68,8 @@ try {
         'newer successful reads or completed pagination supersede older incomplete-read claims',
         'identify only the missing requirement or range to reread, not the entire file by default',
         'say what is unknown rather than inventing a read status',
-      ]) assert.ok(captured[i].context.systemPrompt.includes(clause), label + ': read-evidence contract: ' + clause);
-      const contents = c => c.messages.map(({ timestamp, ...m }) => m);
+      ]) assert.ok(systemText(captured[i].context).includes(clause), label + ': read-evidence contract: ' + clause);
+      const contents = c => c.messages.filter(m => m.role !== 'system').map(({ timestamp, ...m }) => m);
       assert.deepEqual(contents(captured[i].context), contents(baseline[i].context), label + ': native prompts preserved');
       for (const key of ['reasoning', 'maxTokens', 'cacheRetention', 'signal', 'apiKey'])
         assert.equal(captured[i].options[key], baseline[i].options[key], label + '/' + key);
@@ -101,14 +105,14 @@ try {
       const originalPrep = JSON.stringify(prep);
       const result = await compactFn(prep, m, 'offline-key', undefined, 'Existing caller focus must survive.', signal, level,
         (requestModel, context, options) => {
-          const prompt = JSON.stringify(context.messages);
+          const prompt = JSON.stringify(context.messages.filter(m => m.role !== 'system'));
           const history = prompt.includes('## Critical Context');
-          assert.ok(context.systemPrompt.endsWith(mod.SUMMARY_INSTRUCTIONS), 'history and split-turn prefix must both receive rule-retention policy');
-          assert.equal(context.systemPrompt.split(mod.SUMMARY_INSTRUCTIONS).length, 2, 'policy applied exactly once');
+          assert.ok(systemText(context).endsWith(mod.SUMMARY_INSTRUCTIONS), 'history and split-turn prefix must both receive rule-retention policy');
+          assert.equal(systemText(context).split(mod.SUMMARY_INSTRUCTIONS).length, 2, 'policy applied exactly once');
           assert.ok(!prompt.includes(mod.SUMMARY_INSTRUCTIONS.replace(/\n/g, '\\n')), 'do not duplicate system policy in user prompt');
           assert.equal(prompt.includes('Existing caller focus must survive.'), history);
           assert.equal(options.maxTokens, Math.floor((history ? 0.8 : 0.5) * nativeSettings.reserveTokens));
-          summaryRequests.push({ model: requestModel.id, reasoning: options.reasoning, messages: context.messages.length, history, systemPrompt: context.systemPrompt });
+          summaryRequests.push({ model: requestModel.id, reasoning: options.reasoning, messages: context.messages.length, history, systemPrompt: systemText(context) });
           return stream(msg(requestModel, [{ type: 'text', text: 'Completed historical work; retain current tool execution and newest messages.' }], 'stop', 200));
         });
       assert.equal(JSON.stringify(prep), originalPrep, 'summary policy must not mutate preparation or retained boundary');
@@ -144,14 +148,17 @@ try {
     session.agent.streamFunction = (m, context, options) => {
       mainCalls++;
       assert.equal(options.reasoning, session.thinkingLevel, 'main requests must follow the real main selection, not summary low');
-      assert.ok(mainCalls <= 4, 'no unexpected continuation loop');
+      assert.ok(mainCalls <= 2, 'no extra user continuation or duplicate model request');
+      if (mainCalls === 2 && forceActive) {
+        assert.ok(context.messages.some(m => m.role === 'toolResult' && m.toolCallId === 'native-tool-1'), 'next request retains the completed tool');
+        assert.ok(context.messages.some(m => m.role === 'compactionSummary' || (JSON.stringify(m.content) ?? '').includes('Completed historical work')), 'next request uses the verified summary');
+      }
       return stream(msg(m, mainCalls === 1 ? [{ type: 'toolCall', id: 'native-tool-1', name: 'native_test_tool', arguments: {} }] : [{ type: 'text', text: 'NATIVE_FINAL_MUST_SURVIVE' }], mainCalls === 1 ? 'toolUse' : 'stop', mainCalls === 1 ? 128000 : 5000));
     };
     await session.bindExtensions({});
     try {
       await session.prompt('Perform the native tool fixture.');
       await until(() => sessionManager.getEntries().some(e => e.type === 'compaction'), 'native saved compaction').catch(e => { console.error('SDK fixture lifecycle:', JSON.stringify(logs)); throw e; });
-      if (forceActive) await until(() => sessionManager.getEntries().some(e => e.type === 'message' && e.message.role === 'user' && (e.message.content === 'continue' || e.message.content?.some?.(b => b.type === 'text' && b.text === 'continue'))), 'native continue');
       await until(() => !session.isStreaming, 'agent idle');
       assert.equal(summaryRequests.length, 2, 'native history + prefix, no additional summary calls');
       assert.ok(summaryRequests.every(r => r.reasoning === summaryLevel));
@@ -169,9 +176,17 @@ try {
       assert.equal(toolExecutions, 1);
       const rebuilt = JSON.stringify(sessionManager.buildSessionContext().messages);
       assert.ok(rebuilt.includes('NATIVE_TOOL_RESULT_MUST_SURVIVE'));
-      if (forceActive) assert.equal(toolAborts, 1); else assert.equal(toolAborts, 0);
+      assert.equal(toolAborts, 0);
+      assert.equal(mainCalls, 2);
+      assert.ok(rebuilt.includes('NATIVE_FINAL_MUST_SURVIVE'));
+      assert.ok(!sessionManager.getEntries().some(e => e.type === 'message' && e.message.stopReason === 'aborted'));
+      assert.equal(sessionManager.getEntries().filter(e => e.type === 'message' && e.message.role === 'user').length, 7, 'no synthetic continue');
+      if (forceActive) {
+        assert.ok(events.some(e => e.type === 'entry_appended' && e.entry.id === entry.id), 'native SDK committed the boundary');
+        assert.equal(logs.filter(e => e.event === 'handed_off').length, 1, 'read-back confirms exactly one handoff');
+      }
       assert.ok(!logs.some(e => e.event === 'failed'));
-      console.log(`PASS native SDK ${forceActive ? 'abort/compact/continue' : 'idle apply'}: mainCalls=${mainCalls} summaryRequests=${summaryRequests.length} toolExecutions=${toolExecutions} toolAborts=${toolAborts} main=${session.thinkingLevel} switch=${switchPhase || 'none'} summary=${summaryLevel} mode=${requestMode ? 'request' : 'fixed'} saved=1`);
+      console.log(`PASS native SDK ${forceActive ? 'non-interrupting turn-boundary apply' : 'idle apply'}: mainCalls=${mainCalls} summaryRequests=${summaryRequests.length} toolExecutions=${toolExecutions} toolAborts=${toolAborts} main=${session.thinkingLevel} switch=${switchPhase || 'none'} summary=${summaryLevel} mode=${requestMode ? 'request' : 'fixed'} saved=1`);
     } finally { session.dispose(); }
   }
   console.log('Native SDK regression passed; network/model requests=0. Test session files retained at ' + temp);

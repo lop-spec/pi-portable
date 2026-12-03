@@ -38,20 +38,20 @@
 
 两种生成路径共用 `SUMMARY_INSTRUCTIONS`：2000–3000 output tokens 是软目标，保真优先。合并重复与已完成历史，保留目标、用户约束/否定、未决事项、必要精确标识及当前任务适用的已读规则。路径不能替代规则内容，不把摘要省略误报为读取失败或原结果截断，缺内容时只标必要补读范围。
 
-上游单任务、快照校验、空闲应用、必要时中断和保存后 continue 的机制不变。原生生成器在长轮次拆分时可能发两次摘要请求；缓存路径通常只发一次。文件清单继续累计并写入原生 CompactionEntry，usage 随摘要保存。
+后台摘要等工具做完，在原会话的下一步开始前应用；没有下一步就等会话空闲。不取消当前请求、不补发「继续」，已完成的工具不重跑。原生生成器在长轮次拆分时可能发两次摘要请求；缓存路径通常只发一次。文件清单继续累计并写入原生 CompactionEntry，usage 随摘要保存。
 
-`upstream/` 基于 `almogdepaz/pi-async-compaction` v0.1.8，`src/job.ts` 有一处本地补丁以绝对水位应用 ready 摘要；原始和修改后 SHA256、来源及 MIT 许可见 `upstream-integrity.json`。Pi SDK 和 CLI 均须同时应用 `patch-pi-single-watermark.mjs`；不能单独部署本扩展。
+`upstream/` 基于 `almogdepaz/pi-async-compaction` v0.1.8，本地补丁保留单一水位，改用 SDK 的轮次边界应用摘要；原始和修改后 SHA256、来源及 MIT 许可见 `upstream-integrity.json`。Pi SDK 和 CLI 均须同时应用 `patch-pi-single-watermark.mjs`；不能单独部署本扩展。
 
 ## 加载、暂停与验收
 
-SDK 补丁和扩展必须在安全空闲部署中同时切换；普通会话新加载后，读回 `loaded.thinkingMode: request`、`summaryThinkingPolicy: request-snapshot-v1`、`cachedSummaryVersion: full-prefix-v2`、`reasoningContextPolicy: codex-current-turn-v2-global` 和水位；轻聊天应读回 `reasoningContextPolicy: unchanged-main`。并核对运行中的 SDK，才算生效。暂停前备份，再设 `enabled: false` 并 reload；完整回滚同时恢复 SDK 与扩展。既有会话和摘要保留。
+SDK 补丁和扩展必须在安全空闲部署中同时切换；普通会话新加载后，读回 `loaded.applyMode: native-turn-boundary-v1`、`loaded.thinkingMode: request`、`summaryThinkingPolicy: request-snapshot-v1`、`cachedSummaryVersion: full-prefix-v2`、`reasoningContextPolicy: codex-current-turn-v2-global` 和水位；轻聊天应读回 `reasoningContextPolicy: unchanged-main`。并核对运行中的 SDK，才算生效。暂停前备份，再设 `enabled: false` 并 reload；完整回滚同时恢复 SDK 与扩展。既有会话和摘要保留。
 
 设置 `PI_TEST_HOST` 为实际 SDK 包目录、`PI_ASYNC_TEST_DIR` 为本目录，用 Node 执行便携仓库以下脚本：
 
 - `tests/async-compaction-contract.mjs`：水位、配置、快照和生命周期契约、已审查上游文件 SHA256。
 - `tests/single-watermark-overflow-sdk.mjs`：离线真实 SDK 的明确溢出、手动压缩、摘要失败和主动取消。
 - `tests/single-watermark-chat-sdk.mjs`：无普通扩展、无工具的真实 SDK 轻聊天入口，核对主请求档位、范围及达到水位后的压缩。
-- `tests/async-compaction-sdk.mjs`：真实 SDK 的空闲应用、中断/继续、主档位变更和原生摘要双分支；包含显式 low 档历史回归，不代表部署档位。
+- `tests/async-compaction-sdk.mjs`：真实 SDK 的空闲应用、同轮应用且不中止、主档位变更和原生摘要双分支；包含显式 low 档历史回归，不代表部署档位。
 - `tests/async-compaction-cached.mjs`：真实 SDK 与 Codex 序列化器，high/xhigh/max/low 同档缓存路径、请求结束后但摘要启动前切档、任务进行中切档、xhigh 同档原生兜底、90 秒生成后立即命中、完成后闲置超时、声明 TTL 到期、前缀拒绝、完整工具结果、错误/工具调用、无缓存和不支持档位；全程禁止网络。
 - `tests/async-compaction-cached-live.mjs --live <新输出目录>`：显式启用的个人链路测试，只写合成测试会话，验证 high→high、xhigh→xhigh 的真实请求档位与 usage、工具结果末尾约束保留和日常 settings 不变。
 - `tests/async-compaction-request-policy.mjs`：四个模型、五个有效档位、显式范围、其他协议和无推理请求、既有回调及压缩关闭时的请求策略；全程禁止网络。

@@ -1,8 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AsyncCompactionAdapter } from "./adapter";
-import { AUTO_RESUME_PROMPT, InvalidationReason } from "./constants";
+import { InvalidationReason } from "./constants";
 import { emitLifecycleEvent, getLifecycleDurationMs } from "./diagnostics";
-import { applyReadyCompaction, recordApplyError, startAsyncJob } from "./job";
+import { applyReadyCompaction, recordApplyError, startAsyncJob, takeReadyCompactionAtBoundary } from "./job";
 import type { StartAsyncJobOutcome } from "./job";
 import { createRuntimeState, getStatusKey, markStale } from "./runtime-state";
 import type { AsyncCompactionMarker, JobCorrelation, RuntimeState } from "./types";
@@ -28,11 +28,13 @@ export interface RegisterAsyncCompactionOptions {
 export interface AsyncCompactionCoreDependencies {
 	readonly applyReadyCompaction: typeof applyReadyCompaction;
 	readonly startAsyncJob: typeof startAsyncJob;
+	readonly takeReadyCompactionAtBoundary: typeof takeReadyCompactionAtBoundary;
 }
 
 const defaultCoreDependencies: AsyncCompactionCoreDependencies = {
 	applyReadyCompaction,
 	startAsyncJob,
+	takeReadyCompactionAtBoundary,
 };
 
 const DEFAULT_COMMAND_DESCRIPTION = "Start async compaction now";
@@ -110,11 +112,45 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 	const deps = { ...defaultCoreDependencies, ...injectedDeps };
 	const state = createRuntimeState(adapter.id, adapter.label, options.onLifecycleEvent);
 
-	pi.on("turn_end", (_event, ctx) => {
+	// Pi applies returned drafts to the transcript before dispatching the next
+	// request. This reuses the same run and never cancels or repeats a tool.
+	let boundaryHandoff: (JobCorrelation & { firstKeptEntryId: string; afterEntryId: string | undefined; durationMs: number }) | undefined;
+	function confirmBoundary(ctx: ExtensionContext): void {
+		const expected = boundaryHandoff;
+		if (!expected) return;
+		boundaryHandoff = undefined;
+		const branch = ctx.sessionManager.getBranch();
+		const boundaryIndex = branch.findIndex(entry => entry.id === expected.afterEntryId);
+		const saved = boundaryIndex >= 0 && branch.slice(boundaryIndex + 1).find(entry => entry.type === "compaction" &&
+			entry.firstKeptEntryId === expected.firstKeptEntryId &&
+			matchesJobCorrelation(getAsyncCompactionMarker(entry.details), expected));
+		if (saved) {
+			emitLifecycleEvent(state.lifecycleObserver, { event: "handed_off", adapterId: expected.adapterId,
+				jobId: expected.jobId, durationMs: expected.durationMs });
+		} else {
+			emitLifecycleEvent(state.lifecycleObserver, { event: "failed", phase: "apply", adapterId: expected.adapterId,
+				jobId: expected.jobId, durationMs: expected.durationMs, error: "boundary did not persist compaction", wastedWork: "confirmed" });
+		}
+	}
+
+	pi.on("turn_start", (_event, ctx) => confirmBoundary(ctx));
+	pi.on("turn_end", (event, ctx) => {
+		confirmBoundary(ctx);
+		if (event.type === "turn_end" && event.outcome === "completed" && !ctx.signal?.aborted &&
+			!event.entries.some(entry => entry.type === "compaction" || entry.type === "context_edit")) {
+			const handoff = deps.takeReadyCompactionAtBoundary(ctx, state);
+			if (handoff) {
+				const { result, ...correlation } = handoff;
+				boundaryHandoff = { ...correlation, firstKeptEntryId: result.firstKeptEntryId, afterEntryId: ctx.sessionManager.getBranch().at(-1)?.id };
+				return { entries: [{ type: "compaction", summary: result.summary, firstKeptEntryId: result.firstKeptEntryId,
+					details: result.details, usage: result.usage }] };
+			}
+		}
 		deps.startAsyncJob(ctx, state, { adapter: jobAdapter, force: false });
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
+		confirmBoundary(ctx);
 		if (!ctx.hasPendingMessages()) deps.applyReadyCompaction(ctx, state);
 	});
 
@@ -175,16 +211,9 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 		if (!matchesJobCorrelation(state.lastHandedOff, correlation)) return;
 		state.lastHandedOff = undefined;
 		state.lifecycleStartedAtMs = undefined;
-		const shouldAutoResume = matchesJobCorrelation(state.autoResumeAfterCompaction, correlation);
-		if (shouldAutoResume) state.autoResumeAfterCompaction = undefined;
 		if (ctx.hasUI) {
 			const ui = ctx.ui;
 			setTimeout(() => ui.notify(`Applied ready ${state.adapterLabel}`, "info"), 0);
-		}
-		if (shouldAutoResume) {
-			setTimeout(() => {
-				if (!ctx.hasPendingMessages()) pi.sendUserMessage(AUTO_RESUME_PROMPT);
-			}, 0);
 		}
 	});
 
