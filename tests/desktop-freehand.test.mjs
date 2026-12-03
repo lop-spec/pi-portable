@@ -58,7 +58,7 @@ test('full upstream requests, streaming output and real stop route pass unchange
   const port = server.address().port;
   const cli = [];
   const endpoint = await startFreehand(async args => { cli.push(args); return state(port); });
-  assert.deepEqual(cli, [['/home/freehand/.local/bin/freehand', 'web', '--background']]);
+  assert.deepEqual(cli, [['/opt/freehand/bin/python', '/opt/piweb-freehand/model-relay.py', 'ensure'], ['/home/freehand/.local/bin/freehand', 'web', '--background']]);
   const stream = await forwardFreehand(new Request(FREEHAND_ORIGIN + '/api/sessions/abc/events'), endpoint);
   assert.equal(stream.headers.get('content-type'), 'text/event-stream');
   assert.equal(await stream.text(), 'event: token\ndata: first\n\nevent: token\ndata: second\n\n');

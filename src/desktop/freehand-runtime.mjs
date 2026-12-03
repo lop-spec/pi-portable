@@ -49,6 +49,7 @@ export async function freehandFolder(cwd, run = wsl) {
 }
 
 export async function startFreehand(run = wsl) {
+  await run(['/opt/freehand/bin/python', '/opt/piweb-freehand/model-relay.py', 'ensure']);
   const endpoint = parseFreehandEndpoint(await run([bin, 'web', '--background']));
   const answer = await forwardFreehand(new Request(`${FREEHAND_ORIGIN}/api/ping`, { signal: AbortSignal.timeout(5000) }), endpoint).catch(() => null);
   if (!answer?.ok) throw new Error('Freehand 已启动，但 Windows 连不上它的本机窗口。');

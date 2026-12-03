@@ -17,4 +17,5 @@ RUN python3 -m venv /opt/freehand \
     && install -d -o freehand -g freehand /home/freehand/.local/bin \
     && ln -s /opt/freehand/bin/freehand /home/freehand/.local/bin/freehand \
     && /opt/freehand/bin/freehand --version
+COPY model-relay.py /opt/piweb-freehand/model-relay.py
 ENV PYTHONUNBUFFERED=1

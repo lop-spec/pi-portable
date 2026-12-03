@@ -6,6 +6,7 @@ import { createRequire, registerHooks } from 'node:module';
 import { localFetch, memoryConnection } from './local-http.mjs';
 
 import { forwardGoalRequest, GOAL_KEY_HEADER, goalKeyMatches } from './goal-execution.mjs';
+import { codexIdentity, forwardFreehandModel, modelRoute } from './freehand-model.mjs';
 
 const { data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome, freehand } = await new Promise((resolve, reject) => {
   process.once('message', resolve);
@@ -55,7 +56,7 @@ const requireFromApp = createRequire(path.join(packageRoot, 'package.json'));
 // Reuse existing local auth files, but isolate the desktop bridge's mutable cache and logs.
 process.env.PI_PORTABLE_DATA = cache;
 process.env.CODEX_ACCOUNT_HOMES = accountHomes || path.join(cache, 'not-configured');
-const { codexHttpServer } = await import('../bridge/codex-responses-proxy.mjs');
+const { codexHttpServer, freehandDesktopIdentity } = await import('../bridge/codex-responses-proxy.mjs');
 const bridge = { createConnection: memoryConnection(codexHttpServer) };
 const web = http.createServer({ requestTimeout: 0 });
 const upstream = { createConnection: memoryConnection(web) };
@@ -94,6 +95,10 @@ const expected = Buffer.from(secret);
 const server = http.createServer({ requestTimeout: 0 }, (req, res) => {
   if (req.headers[GOAL_KEY_HEADER] !== undefined) {
     if (!goalKeyMatches(req.headers[GOAL_KEY_HEADER], goalKey)) { res.writeHead(403); res.end(); return; }
+    if (freehand === true && modelRoute(req.method, req.url)) {
+      void forwardFreehandModel(req, res, fetchRoute, () => freehandDesktopIdentity(() => codexIdentity(agentDir)));
+      return;
+    }
     void forwardGoalRequest(req, res, fetchRoute).catch(() => {
       if (!res.headersSent) res.writeHead(502);
       if (!res.writableEnded) res.end();
