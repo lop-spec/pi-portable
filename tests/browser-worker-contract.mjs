@@ -28,5 +28,5 @@ assert.deepEqual(events,[{kind:'window-focused',windowId:7}]);
 tickets=[{id:'wrong-token',url:'chrome-extension://test/connect.html?token=wrong'}];
 await timers.shift().fn();
 assert.equal(opened,1,'Reject unpaired invitations before opening tabs');
-assert.equal(timers.at(-1).delay,5000);
+assert.equal(timers.at(-1).delay,1000,'Malformed ticket does not block subsequent valid invitations');
 console.log('PASS direct worker heartbeat, local pairing, authenticated poll/ack/events, idempotence, token rejection; no offscreen API');

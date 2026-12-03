@@ -20,8 +20,8 @@ try {
  const before=await brokerRequest('/diagnostics',token);
  let runtime=new ExtensionBrowserRuntime({dataRoot});runtimes.push(runtime);
  await runtime.execute({action:'goto',url,timeoutMs:20000});
- const state=()=>brokerRequest('/diagnostics',token).then(d=>d.events.filter(e=>e.kind==='single-tab-state').at(-1));
- const initial=await state();assert(initial);assert.equal(initial.connectionTabCount,0);assert.equal(initial.playwrightGroupCount,0);
+ const state=async()=>JSON.parse(parse(await runtime.call('browser_run_code',{code:"async page => await page.evaluate('/* pi-extension-build-v1 */ 0')"})));
+ const initial=await state();assert.equal(initial.build,'thorium-cdp-20261203-1');assert.equal(initial.leaseOpen,true);
  const snapshot=text(await runtime.execute({action:'snapshot'}));assert.match(snapshot,/Test input/);
  const inputRef=snapshot.match(/textbox "Test input" \[ref=([^\]]+)\]/)?.[1];
  assert(inputRef,'No input snapshot ref');
@@ -38,14 +38,15 @@ try {
  const agent=parse(await runtime.execute({action:'eval',expression:'navigator.userAgent'}));
  log('input-click-text-refs-selectors-pass',{tabId:initial.tabId,userAgent:agent});
  const competitor=new ExtensionBrowserRuntime({dataRoot});runtimes.push(competitor);
- await assert.rejects(competitor.execute({action:'open',timeoutMs:20000}),/busy/i);await competitor.detach();
+ await competitor.execute({action:'goto',url,timeoutMs:20000});
+ const adjacent=JSON.parse(parse(await competitor.call('browser_run_code',{code:"async page => await page.evaluate('/* pi-extension-build-v1 */ 0')"})));assert.notEqual(adjacent.tabId,initial.tabId);await competitor.detach();
  assert.equal(parse(await runtime.execute({action:'eval',expression:'document.querySelector("#out").textContent'})),'background-selector-pass');
- log('busy-rejection-owner-intact');
+ log('parallel-leases-owner-intact',{owned:initial.tabId,adjacent:adjacent.tabId});
  for(let n=1;n<=4;n++){
   await runtime.detach();await new Promise(r=>setTimeout(r,400));
   runtime=new ExtensionBrowserRuntime({dataRoot});runtimes.push(runtime);
   assert.equal(parse(await runtime.execute({action:'eval',expression:'document.querySelector("#out").textContent',timeoutMs:20000})),'background-selector-pass');
-  const s=await state();assert.equal(s.tabId,initial.tabId);assert.equal(s.tabCount,initial.tabCount);assert.deepEqual(s.activeTabs,initial.activeTabs);
+  const s=await state();assert.equal(s.tabId,initial.tabId);assert.equal(s.leaseOpen,true);
   log('reconnect-pass',{cycle:n,tabId:s.tabId,tabCount:s.tabCount});
  }
  for(let n=0;n<3;n++)await runtime.execute({action:'new_tab',url:url+'?reuse='+n});
@@ -55,9 +56,9 @@ try {
  await assert.rejects(runtime.execute({action:'select_tab',tabIndex:1}),/only tabIndex 0/);
  await runtime.execute({action:'close_tab'});assert.equal(parse(await runtime.execute({action:'eval',expression:'location.href'})),'about:blank');
  const after=await brokerRequest('/diagnostics',token),states=after.events.filter(e=>e.seq>before.sequence&&e.kind==='single-tab-state');
- assert(states.length>=5);assert(states.every(s=>s.tabId===initial.tabId&&s.tabCount===initial.tabCount&&s.connectionTabCount===0&&s.playwrightGroupCount===0));
- const focus=after.events.filter(e=>e.seq>before.sequence&&['tab-activated','window-focused'].includes(e.kind));
+ const ownStates=states.filter(s=>s.tabId===initial.tabId);assert(ownStates.length>=5);
+ const focus=after.events.filter(e=>e.seq>before.sequence&&e.kind==='tab-activated'&&[initial.tabId,adjacent.tabId].includes(e.tabId));
  assert.equal(focus.length,0,'Browser focus changed during test; inspect events before attributing');
- log('PASS',{connections:states.length,fixedTab:initial.tabId,totalTabs:initial.tabCount,extraTabs:0,groups:0,connectionPages:0,browserFocusEvents:focus.length});
+ log('PASS',{connections:ownStates.length,fixedTab:initial.tabId,independentTab:adjacent.tabId,ownedTabActivations:focus.length});
 }catch(error){failed=true;log('FAIL',{error:String(error.stack).replaceAll(token,'<redacted>')});}
 finally{for(const r of runtimes)await r.detach();fixture.closeAllConnections();await new Promise(resolve=>fixture.close(resolve));process.exitCode=failed?1:0;}

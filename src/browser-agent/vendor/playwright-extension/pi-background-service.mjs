@@ -12,9 +12,10 @@ export function parseBackgroundInvitation(href) {
   return {relayUrl:relay.href,clientName:clientName || 'Pi Thorium'};
 }
 
-export function startBackgroundService(connect) {
-  const bridge = createWorkerBridge({openConnection:async href => {
+export function startBackgroundService(connect,disconnect) {
+  const bridge = createWorkerBridge({closeConnection:href=>disconnect(parseBackgroundInvitation(href)),openConnection:async href => {
     const result = await connect(parseBackgroundInvitation(href));
+    void (async()=>{
     const tabs = await chrome.tabs.query({});
     const groups = await chrome.tabGroups.query({});
     await bridge.event({kind:'single-tab-state',at:Date.now(),tabId:result.tabId,tabCount:tabs.length,
@@ -22,6 +23,7 @@ export function startBackgroundService(connect) {
       playwrightGroupCount:groups.filter(g=>g.title==='Playwright'||g.title?.startsWith('Playwright · ')).length,
       activeTabs:tabs.filter(t=>t.active).map(t=>({tabId:t.id,windowId:t.windowId}))
     }).catch(error=>console.error('[pi-background] single-tab-state-not-delivered',error.message));
+    })().catch(()=>console.error('[pi-background] connection-diagnostic-unavailable'));
     return result;
   }});
   const start = () => { void bridge.start(); };

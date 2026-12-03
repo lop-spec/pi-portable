@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {backgroundConfig} from '../src/browser-agent/vendor/playwright-extension/pi-background-config.mjs';
+const dir=await fs.mkdtemp(path.join(os.tmpdir(),'thorium-broker-test-'));const token='x'.repeat(43),auth=path.join(dir,'auth.json');await fs.writeFile(auth,JSON.stringify({token}),{mode:0o600});
+const finder=http.createServer();await new Promise(ok=>finder.listen(0,'127.0.0.1',ok));const port=finder.address().port;await new Promise(ok=>finder.close(ok));
+const base=`http://127.0.0.1:${port}`;
+const child=spawn(process.execPath,[fileURLToPath(new URL('../src/browser-agent/background-broker.mjs',import.meta.url)),auth],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,PI_BACKGROUND_BROKER_URL:base}});
+const req=async(route,body)=>{const r=await fetch(base+route,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...body===undefined?{}:{body:JSON.stringify(body)}});return {status:r.status,body:await r.json()};};
+try{
+ await new Promise((ok,no)=>{child.stdout.on('data',d=>{if(String(d).includes('"listening"'))ok();});child.on('error',no);child.on('exit',()=>no(Error('Broker exited before listening')));});
+ const invite=`chrome-extension://${backgroundConfig.extensionId}/connect.html?token=${token}&mcpRelayUrl=${encodeURIComponent('ws://127.0.0.1:12345/extension/test')}&protocolVersion=2`;
+ const {body:{id}}=await req('/connect',{url:invite});assert(id);
+ assert.equal((await req('/ack',{id,success:'true',tabId:1})).status,400);
+ assert.equal((await req('/ack',{id,success:true,tabId:1})).status,200);
+ assert.equal((await req('/ack',{id,success:false,error:'late'})).status,409);
+ assert.equal((await req('/ticket/'+id)).body.status,'opened');
+ await req('/ticket/'+id+'/cancel',{});const cancelled=(await req('/poll')).body.tickets.find(t=>t.id===id);assert.equal(cancelled.cancel,true);
+ assert.equal((await req('/ack',{id,success:false})).status,200);
+ assert.equal((await req('/poll')).body.tickets.some(t=>t.id===id),false);
+ const second=(await req('/connect',{url:invite})).body.id;
+ const bytes=Buffer.from(JSON.stringify({id:second,success:false,error:'错误：邀请取消'}));const cut=bytes.indexOf(Buffer.from('错'))+1;
+ await new Promise((ok,no)=>{const q=http.request(base+'/ack',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}},r=>{r.resume();r.on('end',ok);});q.on('error',no);q.write(bytes.subarray(0,cut));setImmediate(()=>q.end(bytes.subarray(cut)));});
+ assert.equal((await req('/ticket/'+second)).body.error,'错误：邀请取消');
+ const health=(await req('/health')).body;assert.equal(health.build,'thorium-cdp-20261203-1');assert(health.pollAgeMs>=0);
+ const malformed=await fetch(base+'/connect',{method:'POST',headers:{Authorization:'Bearer '+token},body:'{'});assert.equal(malformed.status,400);
+ console.log('PASS broker terminal ACK, late ACK rejection, cancellation before/after open, split UTF-8, malformed JSON, monotonic poll age');
+}finally{child.kill();await new Promise(ok=>child.exitCode!==null?ok():child.once('exit',ok));await fs.rm(dir,{recursive:true,force:true});}

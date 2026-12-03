@@ -45,7 +45,15 @@ var RelayConnection = class {
 	_closed = false;
 	_closingPromise;
 	_ownedTabId;
+	_initialUrl;
+	// A quiet page may still be exporting or streaming. A lease is not idle-page
+	// authorization: never freeze it solely because no CDP command is in flight.
 	_commands = new Set();
+	_attaches = new Set();
+	_handedOff = false;
+	_onUserActivation = ({tabId}) => {
+		if(tabId===this._ownedTabId && !this._handedOff && !this._closed)void this.close('User activated leased tab; no further actions');
+	};
 	_pendingReattach = /* @__PURE__ */ new Set();
 	_recentReattach = /* @__PURE__ */ new Set();
 	onclose;
@@ -70,10 +78,11 @@ var RelayConnection = class {
 		this._ws.close(1e3, message);
 		return this._onClose();
 	}
-	setOwnedTab(tabId) {
+	setOwnedTab(tabId,initialUrl) {
 		if (this._closed) throw new Error('Background connection is closed');
 		if (!Number.isInteger(tabId) || tabId < 0 || (this._ownedTabId !== undefined && this._ownedTabId !== tabId)) throw new Error('Background connection must retain its owned tab');
-		this._ownedTabId = tabId;
+		this._ownedTabId = tabId;this._initialUrl=initialUrl;
+		chrome.tabs.onActivated.addListener(this._onUserActivation);
 	}
 	attachTab(tab) {
 		if (this._closed || this._attachedTabs.has(tab.id)) return;
@@ -115,13 +124,16 @@ var RelayConnection = class {
 	_onClose() {
 		if (this._closed) return this._closingPromise;
 		this._closed = true;
+		chrome.tabs.onActivated.removeListener(this._onUserActivation);
+
 		this._pendingReattach.clear();
 		this._recentReattach.clear();
 		for (const l of this._eventListeners) l.remove();
 		this._eventListeners = [];
 		this._closingPromise = (async () => {
-			// An attach already in flight must finish before taking the detach snapshot.
-			await Promise.allSettled([...this._commands]);
+			// Await ownership acquisition only, never page evaluations which detach
+			// itself must cancel. A late attach is detached before its promise settles.
+			await Promise.allSettled([...this._attaches]);
 			await Promise.all([...this._attachedTabs].map(async tabId => {
 				try { await chrome.debugger.detach({ tabId }); }
 				catch (error) { console.warn('[pi-background] close-detach-failed; allocator will recheck debugger occupancy', tabId, error.message); }
@@ -201,7 +213,7 @@ var RelayConnection = class {
 		try {
 			message = JSON.parse(event.data);
 		} catch (error) {
-			debugLog(`Error parsing message ${event.data}:`, error);
+			debugLog('Invalid relay JSON', {code:'PARSE_ERROR'});
 			this._sendError(-32700, `Error parsing message: ${error.message}`);
 			return;
 		}
@@ -209,7 +221,7 @@ var RelayConnection = class {
 		try {
 			response.result = await this._handleCommand(message);
 		} catch (error) {
-			debugLog(`Error handling command ${JSON.stringify(message)}:`, error);
+			debugLog('Relay command failed', {method:message.method,command:message.params?.[1],code:error.code??'COMMAND_FAILED'});
 			response.error = error.message;
 		}
 		this._sendMessage(response);
@@ -230,17 +242,68 @@ var RelayConnection = class {
 			console.warn("[pi-background] blocked CDP tab lifecycle command", args[1]);
 			throw new Error("Single fixed-tab mode: creating or closing tabs is disabled");
 		}
+		const explicitHandoff = args[1] === 'Runtime.evaluate' ? args[2]?.expression : args[1] === 'Runtime.callFunctionOn' && args[2]?.returnByValue === true ? args[2]?.arguments?.[3]?.value : null;
+		if(message.method==='chrome.debugger.sendCommand'&&explicitHandoff==='/* pi-extension-build-v1 */ 0')return {result:{type:'string',value:JSON.stringify({version:chrome.runtime.getManifest().version,build:'thorium-cdp-20261203-1',tabId:this._ownedTabId,leaseOpen:!this._closed})}};
+		if (message.method === 'chrome.debugger.sendCommand' && typeof explicitHandoff === 'string' && explicitHandoff.trim() === '/* pi-explicit-handoff-v1 */ 0') {
+			// The stock Playwright focus commands are also sent by ordinary tools, so
+			// only the explicit handoff request can activate the current owned tab.
+			const pending = (async () => {
+				if (!this._attachedTabs.has(this._ownedTabId) || this._closed) throw new Error('No live lease for handoff');
+				this._handedOff=true; // Only this explicit branch may retain a foreground lease.
+				const tab = await chrome.tabs.get(this._ownedTabId);
+				if (this._closed) throw new Error('Background connection is closed');
+				if ((await chrome.windows.get(tab.windowId)).state === 'minimized')
+					await chrome.windows.update(tab.windowId, {state:'normal'});
+				await chrome.tabs.update(tab.id, {active:true});
+				await chrome.windows.update(tab.windowId, {focused:true});
+				const current = await chrome.tabs.get(tab.id);
+				const window = await chrome.windows.get(tab.windowId);
+				if (!current.active || !window.focused) throw new Error('Browser did not confirm foreground handoff');
+				return {result:{type:'string',value:'pi-thorium-handoff-confirmed'}};
+			})();
+			this._commands.add(pending);
+			try { return await pending; } catch(error) { this._handedOff=false;throw new Error('Handoff incomplete; window/tab may already be visible: '+error.message); } finally { this._commands.delete(pending); }
+		}
 		if (message.method === "chrome.debugger.sendCommand" && ["Page.bringToFront", "Target.activateTarget"].includes(args[1])) {
 			console.info("[pi-background] suppressed foreground command", args[1]);
 			return {};
 		}
-		const pending = invokeChromeMethod(message.method, args);
-		this._commands.add(pending);
+		const capture = message.method === 'chrome.debugger.sendCommand' && args[1] === 'Page.captureScreenshot';
+		const attaching=message.method==='chrome.debugger.attach';
+		const pending = (async ()=>{
+			if(attaching){
+				const current=await chrome.tabs.get(this._ownedTabId);
+				if(current.active||current.pendingUrl||this._closed||!this._hasEverAttached&&this._initialUrl!==undefined&&current.url!==this._initialUrl)throw Error('Leased tab became active, navigating or closed before attach');
+			}
+			const result=await (capture ? this._captureWithoutFocus(args) : invokeChromeMethod(message.method,args));
+			if(attaching){
+				if(this._closed){await chrome.debugger.detach({tabId:this._ownedTabId});throw Error('Connection closed during attach');}
+				this._notifyTabAttached(this._ownedTabId);
+			}
+			return result;
+		})();
+		this._commands.add(pending);if(attaching)this._attaches.add(pending);
+		try { return (await pending) ?? {}; }
+		finally { this._commands.delete(pending);this._attaches.delete(pending); }
+	}
+	async _captureWithoutFocus(args) {
+		// An inactive Chromium tab may not produce a frame for captureScreenshot.
+		// A temporary low-resolution screencast wakes its compositor without
+		// activating a tab. Leave the screenshot's original dimensions intact.
+		const target=args[0];
+		let timer;
+		const operation=(async()=>{
+			try {
+				await chrome.debugger.sendCommand(target,'Page.startScreencast',{format:'jpeg',quality:20,maxWidth:64,maxHeight:64});
+				if(this._closed)throw Error('Connection closed before screenshot');
+				return await invokeChromeMethod('chrome.debugger.sendCommand',args);
+			} finally { await chrome.debugger.sendCommand(target,'Page.stopScreencast').catch(()=>{}); }
+		})();
 		try {
-			const result = await pending;
-			if (message.method === "chrome.debugger.attach") this._notifyTabAttached(this._ownedTabId);
-			return result ?? {};
-		} finally { this._commands.delete(pending); }
+			return await Promise.race([operation,new Promise((_,reject)=>{
+				timer=setTimeout(()=>{void this.close('Screenshot deadline; no replay');reject(new Error('Session closed: background screenshot deadline exceeded; outcome unknown'));},4200);
+			})]);
+		} finally { clearTimeout(timer); }
 	}
 	_sendError(code, message) {
 		this._sendMessage({ error: {
@@ -378,15 +441,6 @@ function uniqueGroupStyle(clientName, taken) {
 		color
 	};
 }
-async function cleanupStalePlaywrightGroups() {
-	try {
-		const stale = (await chrome.tabGroups.query({})).filter((g) => g.title === PLAYWRIGHT_GROUP_TITLE || g.title?.startsWith(PLAYWRIGHT_GROUP_TITLE_PREFIX));
-		const tabIds = (await Promise.all(stale.map((g) => chrome.tabs.query({ groupId: g.id })))).flat().map((t) => t.id).filter((id) => id !== void 0);
-		if (tabIds.length) await ungroupTabs(tabIds);
-	} catch (error) {
-		debugLog("Error cleaning up stale groups:", error);
-	}
-}
 var ConnectedTabGroup = class {
 	clientName;
 	groupStyle;
@@ -402,7 +456,7 @@ var ConnectedTabGroup = class {
 		this.groupStyle = groupStyle;
 		this._isTabReserved = isTabReserved;
 		this._connection = connection;
-		this._connection.setOwnedTab(selectedTab.id);
+		this._connection.setOwnedTab(selectedTab.id,selectedTab.url);
 		this._connection.onclose = () => this._onConnectionClose();
 		this._connection.ontabattached = (tabId) => this._onTabAttached(tabId);
 		this._connection.ontabdetached = (tabId) => this._onTabDetached(tabId);
@@ -520,13 +574,17 @@ async function retryOnDrag(fn) {
 var PlaywrightExtension = class {
 	_connections = /* @__PURE__ */ new Map();
 	_lastConnectionId = 0;
-	_cleanupPromise;
+
 	_fixedTabs = createFixedTabPool();
 	_backgroundRequests = new Map();
 	constructor() {
 		chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
-		this._cleanupPromise = cleanupStalePlaywrightGroups();
-		startBackgroundService(invitation => this._connectBackground(invitation));
+
+		startBackgroundService(invitation => this._connectBackground(invitation),async ({relayUrl})=>{
+      const pending=this._backgroundRequests.get(relayUrl);if(!pending)return;
+      const result=await pending;const group=this._connections.get(result.connectionId);
+      if(group)await group.close('Invitation not acknowledged');
+    });
 	}
 	_connectBackground(invitation) {
 		const key = invitation.relayUrl;
@@ -545,9 +603,10 @@ var PlaywrightExtension = class {
 		const id = ++this._lastConnectionId;
 		let connection;
 		try {
-			await this._cleanupPromise;
+
 			const tab = await this._fixedTabs.acquire(id);
 			connection = await openRelayConnection(relayUrl);
+			// Keep live page work running even when this client sends no commands.
 			const group = new ConnectedTabGroup(connection, tab, clientName, {}, tabId => this._connectedTabIds().has(tabId));
 			group.onclose = () => {
 				this._connections.delete(id);
@@ -556,7 +615,7 @@ var PlaywrightExtension = class {
 			};
 			this._connections.set(id, group);
 			console.info('[pi-background] connected to leased tab without activation or grouping', tab.id);
-			return {success:true, tabId:tab.id};
+			return {success:true, tabId:tab.id,connectionId:id};
 		} catch (error) {
 			await connection?.close('Background connection failed');
 			this._fixedTabs.release(id);
@@ -590,10 +649,12 @@ var PlaywrightExtension = class {
 					connectedTabIds: group.connectedTabIds()
 				})) });
 				return false;
-			case "disconnect":
-				this._connections.get(message.connectionId)?.close("User disconnected");
-				sendResponse({ success: true });
-				return false;
+			case "disconnect": {
+				const group=this._connections.get(message.connectionId);
+				if(!group){sendResponse({success:false,error:'Connection not found'});return false;}
+				group.close('User disconnected').then(()=>sendResponse({success:true,closed:true}),()=>sendResponse({success:false,error:'Disconnect did not complete'}));
+				return true;
+			}
 			case "keepalive": return false;
 		}
 	}

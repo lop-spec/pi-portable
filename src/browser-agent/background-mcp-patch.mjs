@@ -19,6 +19,31 @@ export function patchBackgroundBootstrap(source) {
   return source.slice(0,start)+replaced+source.slice(end);
 }
 
+// Automatic snapshots are built in full before Pi truncates their output. On a
+// large page, preserve explicit snapshots but avoid the repeated ARIA walk after
+// ordinary actions. A short timeout falls back to the official behavior.
+export function patchBackgroundAutomaticSnapshots(source) {
+  const marker='        const snapshotToFile = this._includeSnapshot !== "explicit" || !!this._includeSnapshotFileName;';
+  if(source.indexOf(marker)<0||source.indexOf(marker)!==source.lastIndexOf(marker))return source;
+  const guard=`        let piSnapshotNodes = 0;
+        if (this._includeSnapshot !== "none" && this._includeSnapshot !== "explicit" && !this._errors.length && this._context.currentTab()) {
+          let piTimer;
+          try {
+            const count = await Promise.race([
+              this._context.currentTabOrDie().page.evaluate(() => document.getElementsByTagName("*").length),
+              new Promise(resolve => { piTimer = setTimeout(() => resolve(0), 500); })
+            ]);
+            if (typeof count === "number" && count > 3000) {
+              piSnapshotNodes = count;
+              this._includeSnapshot = "none";
+            }
+          } catch {} finally { clearTimeout(piTimer); }
+        }
+        if (piSnapshotNodes) addSection("Snapshot", ["Automatic snapshot skipped for large page (" + piSnapshotNodes + " nodes). Use browser action=snapshot for fresh refs."]);
+`;
+  return source.replace(marker,guard+marker);
+}
+
 // Extension CDP sets noDefaults=true, suppressing Playwright's standard page
 // focus emulation. Restore only that override for the bridge's fixed target so
 // background rAF/actionability can run; never activate a real tab or window.
@@ -27,3 +52,49 @@ export function patchBackgroundFocusEmulation(source) {
   if([...source.matchAll(pattern)].length!==1)throw new Error('Unsupported Playwright focus-emulation layout; refusing foreground or forced-click fallback');
   return source.replace(pattern,'if (this._isMainFrame())$1');
 }
+
+// Reuses the model bridge's request-scoped no-settle technique, but only for
+// generated light reads. Arbitrary evaluation and all interactions keep settling.
+export const NO_SETTLE_PREFIX='async page => { // pi:no-settle\n';
+export function patchCompletionWait(source) {
+  const marker='async function waitForCompletion(tab2, callback) {';
+  const start=source.indexOf(marker),end=source.indexOf('\nfunction ',start+marker.length);
+  if(start<0||source.indexOf(marker,start+marker.length)>=0||end<0||end-start>2500)throw Error('Unsupported Playwright completion-wait layout');
+  const body=source.slice(start,end);
+  for(const needle of ['result2 = await callback();','await tab2.waitForTimeout(settleMs);','tab2.page.on("request", requestListener);','Promise.race([Promise.all(promises2), timeout])','return result2;'])
+    if(!body.includes(needle))throw Error('Unsupported Playwright completion-wait body');
+  source=source.slice(0,start)+marker+'\n  if (globalThis.__piSkipCompletionWait?.() === true) return await callback();'+source.slice(start+marker.length);
+  const timer='  const timeout = new Promise((resolve) => setTimeout(resolve, 5e3));\n  await Promise.race([Promise.all(promises2), timeout]);';
+  if(!source.includes(timer))throw Error('Unsupported Playwright response timer layout');
+  return source.replace(timer,'  if (promises2.length) { let timer; try { await Promise.race([Promise.all(promises2), new Promise(resolve => { timer = setTimeout(resolve, 5e3); })]); } finally { clearTimeout(timer); } }');
+}
+export function isLightRead(expression) {
+  const s=String(expression).trim();
+  if(/^(?:location\.(?:href|pathname|origin|search|hash)|document\.(?:title|readyState)|navigator\.userAgent|(?:true|false|null)|-?\d+(?:\.\d+)?)$/.test(s))return true;
+  // Quoted selector text cannot terminate the expression. Unknown syntax stays on
+  // the original evaluation path; this does not remove any evaluation ability.
+  return /^document\.(?:getElementById|querySelector)\((?:'[^'\\\r\n]*'|"[^"\\\r\n]*")\)(?:\?\.|\.)(?:textContent|innerText|value|checked|disabled|id)$/.test(s);
+}
+export function completionSkipClass(message) {
+  if(message?.method!=='tools/call'||!['browser_run_code','browser_run_code_unsafe'].includes(message.params?.name))return false;
+  return message.params._meta?.['pi/no-settle']===true&&message.params.arguments?.code?.startsWith(NO_SETTLE_PREFIX)===true;
+}
+export function patchThoriumToolScope(source) {
+  const before='          await tool.handle(context, parsedArguments, response2, signal);';
+  const serialize='          responseObject = await response2.serialize();';
+  const snapshot='      setIncludeSnapshot() {';
+  for(const marker of [before,serialize,snapshot])if(source.indexOf(marker)<0||source.indexOf(marker)!==source.lastIndexOf(marker))throw Error('Unsupported Playwright tool-scope layout');
+  source=source.replace(before,'          await globalThis.__piBeforeTool?.(context);\n'+before+'\n          await globalThis.__piAfterTool?.(context, response2);');
+  source=source.replace(snapshot,snapshot+'\n        if (globalThis.__piSuppressSnapshot?.()) return;');
+  source=source.replace(serialize,`          try { responseObject = await response2.serialize(); }
+          catch (error) {
+            if (!globalThis.__piActionSnapshot?.() || response2._errors.length) throw error;
+            response2._includeSnapshot = "none";
+            response2.addTextResult("Action completed; optional snapshot failed (no action replayed). Request an explicit snapshot for fresh refs.");
+            responseObject = await response2.serialize();
+          }`);
+  const close='const onClose = () => backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);';
+  if(!source.includes(close))throw Error('Unsupported Playwright close-disposal layout');
+  return source.replace(close,'const onClose = () => globalThis.__piBackendClosed = backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);');
+}
+

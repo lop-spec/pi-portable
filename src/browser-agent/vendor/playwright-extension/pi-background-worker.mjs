@@ -2,7 +2,7 @@ import {backgroundConfig} from './pi-background-config.mjs';
 
 // Chrome 110+: an extension API call resets the service-worker idle timer.
 // Keep the local invitation bridge alive without an offscreen document or tab.
-export function createWorkerBridge({openConnection, api=chrome, request=fetch, later=setTimeout}) {
+export function createWorkerBridge({openConnection, closeConnection=async()=>{}, api=chrome, request=fetch, later=setTimeout}) {
   let started=false, token, pairing, lastFailure='';
   const seen=new Map();
   async function getToken() {
@@ -33,16 +33,23 @@ export function createWorkerBridge({openConnection, api=chrome, request=fetch, l
       await api.runtime.getPlatformInfo();
       const {tickets}=await send('/poll');
       if(lastFailure){console.info('[pi-background] worker-bridge-recovered');lastFailure='';}
-      for(const ticket of tickets){
-        if(seen.has(ticket.id))continue;
-        if(new URL(ticket.url).searchParams.get('token')!==token)throw new Error('Invitation token does not match this machine');
-        let result;
-        try {result=await openConnection(ticket.url);}
-        catch(error){console.error('[pi-background] invitation-failed',error.message);result={success:false,error:error.message};}
-        await send('/ack',{id:ticket.id,...result});
-        seen.set(ticket.id,Date.now());
-      }
-      for(const [id,time] of seen)if(Date.now()-time>300000)seen.delete(id);
+      await Promise.all(tickets.map(async ticket=>{
+        if(ticket.cancel){await closeConnection(ticket.url);await send('/ack',{id:ticket.id,success:false,error:'Invitation cancelled'});return;}
+        if(seen.has(ticket.id))return;
+        seen.set(ticket.id,performance.now());let opened=false;
+        try {
+          let result;
+          try {
+            if(new URL(ticket.url).searchParams.get('token')!==token)throw Error('Invitation token does not match this machine');
+            result=await openConnection(ticket.url);opened=result.success===true;
+          }catch(error){result={success:false,error:error.message};}
+          await send('/ack',{id:ticket.id,...result});
+        }catch(error){
+          if(opened)await closeConnection(ticket.url).catch(()=>{});
+          console.error('[pi-background] invitation-ack-failed; own connection closed');
+        }
+      }));
+      for(const [id,time] of seen)if(performance.now()-time>300000)seen.delete(id);
     } catch(error) {
       lastFailure=error.message;delay=5000;
       console.error('[pi-background] worker-bridge-unavailable',lastFailure);

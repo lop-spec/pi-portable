@@ -43,7 +43,11 @@ assert(!shared.includes("children.push("));
 assert(!shared.includes("ledgerRecord("));
 assert(!shared.includes("shutdown("));
 const description = fs.readFileSync(path.join(root, "src", "browser-agent", "index.ts"), "utf8");
-assert(description.includes("daily Thorium"));
+assert(description.includes('daily ${browserName}'));
+const {readDailyBrowserSelection}=await import('../src/browser-agent/daily-browser.mjs');
+const selectionDir=fs.mkdtempSync(path.join(os.tmpdir(),'thorium-selection-'));
+try{fs.mkdirSync(path.join(selectionDir,'browser-agent'));fs.writeFileSync(path.join(selectionDir,'browser-agent/browser-config.json'),JSON.stringify({browser:'thorium'}));const selected=readDailyBrowserSelection({dataRoot:selectionDir});assert.equal(selected.name,'Thorium');assert.equal(selected.brokerUrl,'http://127.0.0.1:18773');}
+finally{fs.unlinkSync(path.join(selectionDir,'browser-agent/browser-config.json'));fs.rmdirSync(path.join(selectionDir,'browser-agent'));fs.rmdirSync(selectionDir);}
 assert(description.includes("Never connect to native remote-debugging ports"));
 assert(description.includes('pi.on("session_shutdown", async () => { await runtime.detach();'));
 const live = resolveThoriumExecutable();

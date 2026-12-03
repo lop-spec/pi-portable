@@ -34,22 +34,158 @@ export function originOf(url, connectionUrl) {
   if (connectionUrl && url.split(/[?#]/,1)[0] === connectionUrl) return 'connect';
   try { return new URL(url).origin; } catch { return url; }
 }
+// Exact HTTPS origins only; never adopt matching user tabs into the pool.
+const MODEL_ORIGINS = new Set([
+  'https://chatgpt.com', 'https://aistudio.google.com', 'https://aistudio.xiaomimimo.com',
+  'https://chat.qwen.ai', 'https://www.kimi.com', 'https://studio.stepfun.com',
+  'https://chat.deepseek.com', 'https://chat.z.ai', 'https://aily.feishu.cn',
+]);
+export function isModelTabUrl(url) {
+  try { const parsed = new URL(url); return parsed.protocol === 'https:' && MODEL_ORIGINS.has(parsed.origin); } catch { return false; }
+}
 export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
-  let ids, origins = {}, dirty = false, tail = Promise.resolve();
-  const leases = new Map();
+  let ids, origins = {}, modelPinOwners = {}, identity = {}, dirty = false, tail = Promise.resolve();
+  const leases = new Map(), revisions = new Map(), manualPinRevisions = new Map(), expectedPins = new Map(), expectedRetirements = new Set();
   const validId = id => Number.isInteger(id) && id >= 0;
+  const revision = id => revisions.get(id) || 0;
+  const tabUrl = tab => tab.pendingUrl || tab.url || '';
+  function enqueue(work, label) {
+    const pending = tail.then(work).catch(error => {
+      console.error('[pi-background] '+label, error.message);
+      throw error;
+    });
+    tail = pending.then(() => {}, () => {});
+    return pending;
+  }
+  async function loadIdentity() {
+    if (ids) return;
+    const saved = await storage.get();
+    let nextIds, nextOrigins = {}, nextPins = {};
+    if (saved == null) nextIds = [];
+    else if (validId(saved)) { nextIds = [saved]; dirty = true; }
+    else if (saved.version === 2 && Array.isArray(saved.tabIds) && saved.tabIds.every(validId)) {
+      nextIds = [...new Set(saved.tabIds)];
+      nextOrigins = saved.origins && typeof saved.origins === 'object' ? Object.fromEntries(Object.entries(saved.origins).filter(([id,origin]) => nextIds.includes(Number(id)) && typeof origin === 'string')) : {};
+      if (saved.modelPinOwners !== undefined) {
+        if (!saved.modelPinOwners || typeof saved.modelPinOwners !== 'object' || Array.isArray(saved.modelPinOwners) ||
+            !Object.entries(saved.modelPinOwners).every(([id,state]) => /^(0|[1-9]\d*)$/.test(id) && validId(Number(id)) && ['pending','owned'].includes(state)))
+          throw new Error('Invalid model pin ownership; refusing to overwrite it');
+        nextPins = Object.fromEntries(Object.entries(saved.modelPinOwners).filter(([id]) => nextIds.includes(Number(id))));
+      }
+      identity = {...saved};
+    } else throw new Error('Invalid background tab pool identity; refusing to overwrite it');
+    ids = nextIds; origins = nextOrigins; modelPinOwners = nextPins;
+  }
+  async function persist() {
+    dirty = true;
+    // Preserve version-2 extension fields, and do not add ownership to old manual pins.
+    const value = {...identity,version:2,tabIds:[...ids],origins:{...origins}};
+    if (Object.keys(modelPinOwners).length || Object.hasOwn(identity,'modelPinOwners')) value.modelPinOwners = {...modelPinOwners};
+    await storage.set(value);
+    identity = value; dirty = false;
+  }
+  function dropIdentity(id) {
+    delete origins[id]; delete modelPinOwners[id]; expectedPins.delete(id); expectedRetirements.delete(id);
+    revisions.delete(id);manualPinRevisions.delete(id);
+  }
+  async function forgetPin(id) {
+    await loadIdentity();
+    if (!ids.includes(id) || !Object.hasOwn(modelPinOwners,id)) return;
+    delete modelPinOwners[id];
+    await persist();
+    console.info('[pi-background] model-pin-manual-change; ownership released', id);
+  }
+  async function reconcilePin(id, observedRevision) {
+    await loadIdentity();
+    if (!ids.includes(id)) return;
+    if (dirty) await persist();
+    if (revision(id) !== observedRevision) {
+      console.info('[pi-background] model-pin-navigation-superseded', id); return;
+    }
+    const tab = await api.tabs.get(id);
+    if (revision(id) !== observedRevision) {
+      console.info('[pi-background] model-pin-read-raced-navigation', id); return;
+    }
+    const allowed = isModelTabUrl(tabUrl(tab));
+    const owned = modelPinOwners[id] === 'owned';
+    // Idle pool identities are not permission to repin a page the user is using.
+    if (allowed && ![...leases.values()].includes(id)) {
+      console.info('[pi-background] model-pin-skipped; no-live-lease', id); return;
+    }
+    if (tab.pinned && (allowed || !owned)) return; // Existing/manual pins are never adopted.
+    if (!tab.pinned && !allowed) {
+      if (Object.hasOwn(modelPinOwners,id)) { delete modelPinOwners[id]; await persist(); }
+      return;
+    }
+    const pinned = allowed;
+    // A pending write is NOT evidence of ownership after a worker restart. Only a
+    // successful tabs.update followed by a committed 'owned' record grants that.
+    // Persist before any pin mutation; storage failure must not authorize a write.
+    modelPinOwners[id] = 'pending';
+    let fresh;
+    try { await persist(); fresh = await api.tabs.get(id); }
+    catch (error) {
+      if (!pinned && (manualPinRevisions.get(id) || 0) <= observedRevision) modelPinOwners[id] = 'owned';
+      else delete modelPinOwners[id];
+      dirty = true; // No Chrome mutation was authorized; retain the old pin for retry.
+      throw error;
+    }
+    if (revision(id) !== observedRevision || tabUrl(fresh) !== tabUrl(tab) || fresh.pinned !== tab.pinned || !ids.includes(id) || (pinned && ![...leases.values()].includes(id))) {
+      if (pinned || (manualPinRevisions.get(id) || 0) > observedRevision) delete modelPinOwners[id];
+      else modelPinOwners[id] = 'owned'; // A navigation race alone does not surrender our old pin.
+      await persist();
+      console.info('[pi-background] model-pin-update-raced-navigation-or-user', id); return;
+    }
+    expectedPins.set(id,pinned);
+    try {
+      const updated = await api.tabs.update(id,{pinned});
+      if (pinned && updated.pinned) {
+        if ((manualPinRevisions.get(id) || 0) > observedRevision) delete modelPinOwners[id];
+        else modelPinOwners[id] = 'owned';
+        try { await persist(); }
+        catch (error) {
+          // The durable pending record cannot authorize later unpinning. Keep the
+          // same conservative state here; do not turn uncertain manual pins into ours.
+          modelPinOwners[id] = 'pending';
+          throw error;
+        }
+      }
+      if (!pinned) { delete modelPinOwners[id]; await persist(); }
+      console.info('[pi-background] model-pin-policy-updated', id, pinned);
+    } catch (error) {
+      expectedPins.delete(id);
+      // An API failure that left the old pin intact is retryable, but never claim
+      // a pin after a successful unpin with a failed ownership commit.
+      if (!pinned && modelPinOwners[id] === 'pending') {
+        const current = await api.tabs.get(id);
+        if (current.pinned && (manualPinRevisions.get(id) || 0) <= observedRevision) { modelPinOwners[id] = 'owned'; await persist(); }
+      }
+      throw error;
+    }
+  }
+  api.tabs.onUpdated.addListener((id, change) => {
+    if (ids && !ids.includes(id)) return;
+    // Status-only events may be restoration/startup noise, not a URL navigation.
+    const navigation = Object.hasOwn(change,'url');
+    const ownRetirement = navigation && expectedRetirements.has(id) && change.url === 'about:blank';
+    if (navigation) expectedRetirements.delete(id);
+    let manualPin = false;
+    if (typeof change.pinned === 'boolean') {
+      if (expectedPins.has(id) && expectedPins.get(id) === change.pinned) expectedPins.delete(id);
+      else { expectedPins.delete(id); manualPin = true; }
+    }
+    if (!navigation && !manualPin) return; // Our own pin event cannot recurse.
+    revisions.set(id,revision(id)+1);
+    const observedRevision = revision(id);
+    // Queue order matters: manual ownership is forgotten before any navigation policy.
+    if (manualPin) manualPinRevisions.set(id,observedRevision);
+    if (manualPin) void enqueue(() => forgetPin(id),'model-pin-manual-record-failed').catch(() => {});
+    if (navigation && !manualPin && !ownRetirement) void enqueue(() => reconcilePin(id,observedRevision),'model-pin-navigation-failed').catch(() => {});
+  });
   async function acquire(owner) {
     if (owner === undefined || owner === null) throw new Error('A background tab lease owner is required');
-    if (!ids) {
-      const saved = await storage.get();
-      if (saved == null) ids = [];
-      else if (validId(saved)) { ids = [saved]; dirty = true; }
-      else if (saved.version === 2 && Array.isArray(saved.tabIds) && saved.tabIds.every(validId)) {
-        ids = [...new Set(saved.tabIds)];
-        origins = saved.origins && typeof saved.origins === 'object' ? Object.fromEntries(Object.entries(saved.origins).filter(([id,origin]) => ids.includes(Number(id)) && typeof origin === 'string')) : {};
-      }
-      else throw new Error('Invalid background tab pool identity; refusing to overwrite it');
-    }
+    await loadIdentity();
+    const queryRevisions = new Map(revisions);
     const [tabs, targets] = await Promise.all([api.tabs.query({}), api.debugger.getTargets()]);
     const live = new Map(tabs.map(tab => [tab.id, tab]));
     if (leases.has(owner)) {
@@ -60,8 +196,8 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
     const remaining = ids.filter(id => live.has(id));
     if (remaining.length !== ids.length) {
       console.info('[pi-background] pruned closed pool identities', ids.length - remaining.length);
+      for (const id of ids) if (!live.has(id)) dropIdentity(id);
       ids = remaining; dirty = true;
-      for (const id of Object.keys(origins)) if (!live.has(Number(id))) delete origins[id];
     }
     const reserved = new Set(leases.values());
     const attached = new Set(targets.filter(target => target.attached).map(target => target.tabId));
@@ -70,9 +206,9 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
     const abandoned = [];
     for (const id of ids) {
       const candidate = live.get(id);
-      const url = candidate.pendingUrl || candidate.url || '';
+      const url = tabUrl(candidate);
       const origin = originOf(url, ownConnectionUrl);
-      const reason = reserved.has(id) ? 'leased' : attached.has(id) ? 'debugger-attached' : candidate.active ? 'user-active' : candidate.discarded ? 'discarded' :
+      const reason = reserved.has(id) ? 'leased' : attached.has(id) ? 'debugger-attached' : candidate.active ? 'user-active' : candidate.discarded ? 'discarded' : candidate.pendingUrl ? 'navigating' :
         !(/^(https?:\/\/|about:blank$)/.test(url) || origin === 'connect') ? 'unsupported-page' :
         origins[id] !== undefined ? (origin === origins[id] ? null : 'foreign-navigation') :
         (origin === 'about:blank' || origin === 'connect' ? null : 'unrecorded-history');
@@ -81,54 +217,87 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
       if (reason) { console.info('[pi-background] pool-tab-not-idle', id, reason); continue; }
       tab = candidate; break;
     }
-    if (abandoned.length) { ids = ids.filter(id => !abandoned.includes(id)); for (const id of abandoned) delete origins[id]; dirty = true; }
+    if (abandoned.length) { ids = ids.filter(id => !abandoned.includes(id)); for (const id of abandoned) dropIdentity(id); dirty = true; }
+    let allocationRevision;
     if (!tab) {
       const windows = await api.windows.getAll({windowTypes:['normal']});
       if (!windows.length) throw new Error('No existing normal browser window; refusing to launch a browser or window');
-      tab = await api.tabs.create({windowId:(windows.find(w=>w.focused)||windows[0]).id,url:'about:blank',active:false,pinned:true});
+      tab = await api.tabs.create({windowId:(windows.find(w=>w.focused)||windows[0]).id,url:'about:blank',active:false,pinned:false});
+      // Chromium can resolve create() before the initial navigation commits. Record
+      // the lease baseline only after that commit; a later URL/pin race still fails.
+      const blankReady = t => t.url === 'about:blank' && !t.pendingUrl && t.status === 'complete';
+      const limit = Date.now() + 1500;
+      try { while (!blankReady(tab)) {
+        if (tab.active || tab.discarded || [tab.url,tab.pendingUrl].some(url=>url && url !== 'about:blank'))
+          throw new Error('New background tab changed before its blank page committed; refusing to take it over');
+        if (Date.now() >= limit) throw new Error('New background tab did not commit its blank page');
+        await new Promise(resolve=>setTimeout(resolve,20));
+        tab = await api.tabs.get(tab.id);
+      }
+      } catch(error) {
+        const created=await api.tabs.get(tab.id).catch(()=>null);
+        const targets=await api.debugger.getTargets();
+        if(error.message==='New background tab did not commit its blank page'&&created&&!created.active&&[created.url,created.pendingUrl].every(url=>!url||url==='about:blank')&&!targets.some(t=>t.attached&&t.tabId===created.id))await api.tabs.remove(created.id);
+        throw error;
+      }
       ids.push(tab.id); origins[tab.id] = 'about:blank'; dirty = true;
+      allocationRevision = revision(tab.id);
       console.info('[pi-background] created background pool tab; no idle owned tab', tab.id);
-    }
+    } else allocationRevision = queryRevisions.get(tab.id) || 0;
+    const allocationUrl = tabUrl(tab);
     // Persist even a newly created identity before granting a lease. On write
     // failure keep it in memory so a retry cannot create an orphan on every call.
-    if (dirty) { await storage.set({version:2,tabIds:ids,origins}); dirty = false; }
+    const handedOrigin = originOf(allocationUrl, ownConnectionUrl);
+    if (origins[tab.id] !== handedOrigin) { origins[tab.id] = handedOrigin; dirty = true; }
+    if (dirty) await persist();
+    const currentTargets = await api.debugger.getTargets();
     tab = await api.tabs.get(tab.id);
     if (tab.active) throw new Error('Background tab became user-active during allocation; refusing to take it over');
+    if (tab.discarded || tab.pendingUrl || currentTargets.some(target => target.attached && target.tabId === tab.id))
+      throw new Error('Background tab became busy during allocation; refusing to take it over');
+    if (revision(tab.id) !== allocationRevision || tabUrl(tab) !== allocationUrl)
+      throw new Error('Background tab navigated during allocation; refusing to take it over');
     if (tab.url?.split(/[?#]/,1)[0] === ownConnectionUrl) {
-      tab = await api.tabs.update(tab.id,{url:'about:blank'});
+      // This acquire-only legacy migration must preserve every existing pin.
+      expectedRetirements.add(tab.id);
+      try { tab = await api.tabs.update(tab.id,{url:'about:blank'}); }
+      catch (error) { expectedRetirements.delete(tab.id); throw error; }
+      const retiredRevision = revision(tab.id);
+      origins[tab.id] = 'about:blank'; await persist();
+      const retiredTargets = await api.debugger.getTargets();
+      tab = await api.tabs.get(tab.id);
+      if (tab.active) throw new Error('Background tab became user-active during allocation; refusing to take it over');
+      if (tab.discarded || retiredTargets.some(target => target.attached && target.tabId === tab.id))
+        throw new Error('Background tab became busy during allocation; refusing to take it over');
+      if (revision(tab.id) !== retiredRevision || tabUrl(tab) !== 'about:blank')
+        throw new Error('Background tab navigated during allocation; refusing to take it over');
       console.info('[pi-background] retired idle legacy connection page', tab.id);
     }
-    if (!tab.pinned) tab = await api.tabs.update(tab.id,{pinned:true});
-    // Record where the tab is handed over too, so a client that dies without releasing
-    // still gets its unchanged tab back instead of leaking it.
-    const leasedOrigin = originOf(tab.pendingUrl || tab.url || '', ownConnectionUrl);
-    if (origins[tab.id] !== leasedOrigin) { origins[tab.id] = leasedOrigin; await storage.set({version:2,tabIds:ids,origins}); }
+    // Acquisition never changes pin state, including old policy pins and manual pins.
+    // Origin was persisted before the final liveness check, so no storage await
+    // can grant a lease after a user activation or navigation during that write.
     leases.set(owner, tab.id);
     console.info('[pi-background] leased background pool tab', tab.id);
     return tab;
   }
   return {
-    acquire(owner) {
-      // Serialize allocation only, not browser work performed by independent clients.
-      const pending = tail.then(() => acquire(owner)).catch(error => {
-        console.error('[pi-background] pool-acquire-failed', error.message);
-        throw error;
-      });
-      tail = pending.then(() => {}, () => {});
-      return pending;
-    },
+    acquire(owner) { return enqueue(() => acquire(owner),'pool-acquire-failed'); },
     release(owner) {
       if (!leases.has(owner)) return false;
       const tabId = leases.get(owner);
       console.info('[pi-background] released background pool tab', tabId);
       leases.delete(owner);
-      // Remember where the tab was left; serialized behind allocations so the next
-      // acquire sees it. A failed record only makes the tab look foreign, never ours.
-      tail = tail.then(async () => {
-        let tab; try { tab = await api.tabs.get(tabId); } catch { return; }
-        origins[tabId] = originOf(tab.pendingUrl || tab.url || '', api.runtime.getURL('connect.html'));
-        await storage.set({version:2,tabIds:ids,origins});
-      }).catch(error => console.error('[pi-background] release-record-failed', error.message));
+      // Serialized with allocations and navigation policy, without clearing the page.
+      void enqueue(async () => {
+        const observedRevision = revision(tabId);
+        const tab = await api.tabs.get(tabId);
+        if (revision(tabId) !== observedRevision) {
+          console.info('[pi-background] release-record-raced-navigation', tabId); return;
+        }
+        if (!ids.includes(tabId)) return;
+        origins[tabId] = originOf(tabUrl(tab), api.runtime.getURL('connect.html'));
+        await persist();
+      },'release-record-failed').catch(() => {});
       return true;
     },
   };
@@ -155,7 +324,7 @@ export function createFixedTabStore(api = chrome, storage = tabIdentityStorage) 
         if (!tab) {
           const windows = await api.windows.getAll({windowTypes:['normal']});
           if (!windows.length) throw new Error('No existing normal Thorium window; refusing to open a window');
-          tab = await api.tabs.create({windowId:(windows.find(w=>w.focused)||windows[0]).id,url:'about:blank',active:false,pinned:true});
+          tab = await api.tabs.create({windowId:(windows.find(w=>w.focused)||windows[0]).id,url:'about:blank',active:false,pinned:false});
           console.info('[pi-background] created missing fixed tab', tab.id);
         }
         await storage.set(tab.id);
@@ -170,7 +339,6 @@ export function createFixedTabStore(api = chrome, storage = tabIdentityStorage) 
           await new Promise(resolve=>setTimeout(resolve,25));
         } while (true);
       }
-      if (!tab.pinned) tab = await api.tabs.update(tab.id,{pinned:true});
       return tab;
     },
   };

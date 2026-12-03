@@ -14,7 +14,11 @@ assert(!manifest.permissions.includes('storage'),'No new permission grants neede
 assert.equal(manifest.minimum_chrome_version,'110');
 assert.equal(manifest.update_url,undefined);
 const source=await fs.readFile(new URL('lib/background.mjs',vendor),'utf8');
-assert(!source.includes('chrome.windows.update('));
+const handoffStart=source.indexOf("if (message.method === 'chrome.debugger.sendCommand' && typeof explicitHandoff");
+const handoffEnd=source.indexOf('if (message.method === "chrome.debugger.sendCommand" && ["Page.bringToFront"',handoffStart);
+assert(handoffStart>0&&handoffEnd>handoffStart);
+assert(![source.slice(0,handoffStart),source.slice(handoffEnd)].join('').includes('chrome.windows.update('),'Only explicit handoff may activate a window');
+assert(!source.includes("state:'frozen'"),'No arbitrary idle freezing');
 assert(!source.includes('chrome.tabs.group('));
 assert(!source.includes('chrome.tabGroups.update('));
 assert(source.includes('["Page.bringToFront", "Target.activateTarget"].includes(args[1])'));
@@ -59,11 +63,11 @@ const api={
  action:{onClicked:event,setBadgeText:async()=>{},setTitle:async()=>{},setBadgeBackgroundColor:async()=>{}},
  tabGroups:{query:async()=>[]},
  debugger:{getTargets:async()=>[],detach:async()=>{},attach:async()=>{},sendCommand:async()=>({}),onEvent:event,onDetach:event},
- tabs:{onUpdated:event,onRemoved:event,onCreated:event,
+ tabs:{onUpdated:event,onRemoved:event,onCreated:event,onActivated:event,
   get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},
   query:async filter=>[...tabs.values()].filter(t=>!filter.url||t.url.startsWith(ownUrl)).map(t=>({...t})),
   update:async(id,args)=>{assert.equal(args.active,undefined);calls.push(['update',id,args]);Object.assign(tabs.get(id),args);return {...tabs.get(id)};},
-  create:async args=>{assert.equal(args.active,false);created++;const tab={id:++nextId,...args};tabs.set(tab.id,tab);return {...tab};},
+  create:async args=>{assert.equal(args.active,false);created++;const tab={id:++nextId,status:'complete',...args};tabs.set(tab.id,tab);return {...tab};},
   remove:async id=>{calls.push(['remove',id]);tabs.delete(id);},
   ungroup:async()=>{},
  },
