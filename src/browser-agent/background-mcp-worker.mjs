@@ -10,6 +10,16 @@ globalThis.__piThoriumReadSafety=thorium;
 globalThis.__piSkipCompletionWait=()=>thorium&&scope.getStore()?.light===true;
 globalThis.__piSuppressSnapshot=()=>thorium&&scope.getStore()?.meta?.['pi/summary']===true;
 globalThis.__piActionSnapshot=()=>thorium&&scope.getStore()?.meta?.['pi/action-snapshot']===true;
+async function releaseBatchDocuments(page) {
+  const handles=[page.__piBatchDoc,...page.__piBatchFrames?.values()||[]].filter(Boolean);
+  page.__piBatchDoc=null;page.__piBatchFrames=null;page.__piBatchId=null;page.__piBatchHref=null;
+  await Promise.allSettled(handles.map(handle=>handle.dispose()));
+}
+globalThis.__piFinishTool=async(context,response)=>{
+  if(!thorium)return;
+  const meta=scope.getStore()?.meta||{},tab=context.currentTab();
+  if(tab&&(meta['pi/batch-final']||response?.isError||!meta['pi/batch']))await releaseBatchDocuments(tab.page);
+};
 globalThis.__piBeforeTool=async context=>{
   if(!thorium)return;
   const meta=scope.getStore()?.meta||{},deadline=meta['pi/deadline'];
@@ -20,10 +30,8 @@ globalThis.__piBeforeTool=async context=>{
   if(deadline){const left=deadline-Date.now();if(left<=0)throw Error('PI_DEADLINE: target preparation exhausted deadline');page.setDefaultTimeout(left);page.setDefaultNavigationTimeout(left);for(const options of [tab.actionTimeoutOptions,tab.navigationTimeoutOptions,tab.expectTimeoutOptions])if(options)options.timeout=left;}
   if(!batch)return;
   if(page.__piBatchId!==batch) {
-    await page.__piBatchDoc?.dispose().catch(()=>{});
-    for(const doc of page.__piBatchFrames?.values()||[])await doc.dispose().catch(()=>{});
-    page.__piBatchFrames=null;
-    page.__piBatchDoc=null;page.__piBatchId=batch;page.__piBatchHref=null;
+    await releaseBatchDocuments(page);
+    page.__piBatchId=batch;
   }
   if(!page.__piBatchDoc){page.__piBatchDoc=await page.evaluateHandle(()=>document);page.__piBatchHref=page.url();}
   if(!page.__piBatchFrames){page.__piBatchFrames=new Map();for(const frame of page.frames())if(frame!==page.mainFrame())page.__piBatchFrames.set(frame,await frame.evaluateHandle(()=>document));}

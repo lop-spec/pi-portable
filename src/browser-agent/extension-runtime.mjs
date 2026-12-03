@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -34,6 +34,9 @@ export function adaptToolArguments(schema,args) {
 export class ExtensionBrowserRuntime {
   constructor({ dataRoot }) {
     this.dataRoot = dataRoot;
+    // Fingerprint the executing functions, not a later filesystem read. A live
+    // session can report which host logic it still has without restarting it.
+    this.runtimeCodeSha256=createHash('sha256').update(['log','ensureStarted','start','request','call','locator','pageState','executeSteps','execute','detach'].map(name=>ExtensionBrowserRuntime.prototype[name].toString()).join('\n')).digest('hex');
     this.browser = readDailyBrowserSelection({dataRoot});
     this.brokerUrl = this.browser.brokerUrl;
     this.profileDir = this.browser.profileDir;
@@ -47,7 +50,7 @@ export class ExtensionBrowserRuntime {
   }
   status() {
     return { running: !!this.child && this.child.exitCode === null, pid: this.child?.pid ?? null,
-      mode: `${this.browser.id}-background-extension`, browser: this.browser.name, brokerUrl: this.brokerUrl, profileDir: this.profileDir, resident: true };
+      mode: `${this.browser.id}-background-extension`, browser: this.browser.name, brokerUrl: this.brokerUrl, profileDir: this.profileDir, resident: true, runtimeCodeSha256:this.runtimeCodeSha256 };
   }
   async log(event, details = {}) {
     try {
@@ -175,7 +178,7 @@ export class ExtensionBrowserRuntime {
     if(!json)throw new Error('Page state read-back returned no result');
     return JSON.parse(json);
   }
-  async executeSteps(steps) {
+  async executeSteps(steps,signal) {
     if(!Array.isArray(steps)||!steps.length)throw new Error('steps is required for action=batch');
     for(const s of steps)if(!s||s.action==='batch'||s.action==='close')throw new Error(`Unsupported batch step: ${s?.action}`);
     const mark=randomUUID(),done=[],thorium=this.browser.id==='thorium';let base=null,stop='';
@@ -183,15 +186,16 @@ export class ExtensionBrowserRuntime {
       const s=steps[i],head=`=== [${i+1}/${steps.length}] ${s.action}${s.url?' '+s.url:''}`;
       const navigation=BATCH_NAVIGATION.has(s.action)&&(s.url||s.action==='close_tab');
       try {
+        signal?.throwIfAborted();
         if(!thorium&&!navigation&&!base)base=await this.pageState(mark);
-        const meta=thorium?{'pi/batch':mark,'pi/navigation':!!navigation,'pi/summary':i<steps.length-1&&!BATCH_READS.has(s.action)}:{};
+        const meta=thorium?{'pi/batch':mark,'pi/batch-final':i===steps.length-1,'pi/navigation':!!navigation,'pi/summary':i<steps.length-1&&!BATCH_READS.has(s.action)}:{};
         // Known independent synchronous reads share one document execution and RPC.
         let end=i;
         if(thorium&&!this.needsNavigation)while(end<steps.length&&steps[end].action==='eval'&&isLightRead(steps[end].expression)&&steps[end].timeoutMs===s.timeoutMs)end++;
         if(end-i>1){
           const expressions=steps.slice(i,end).map(x=>x.expression);
           const code=NO_SETTLE_PREFIX+`return await page.__piBatchDoc.evaluate((_, expressions) => { const values=[]; for (const expression of expressions) { try { values.push({value:(0,eval)('('+expression+')')}); } catch(e) { values.push({error:String(e)}); break; } } return values; }, ${JSON.stringify(expressions)}); }`;
-          const result=await this.call('browser_run_code',{code},s.timeoutMs??30000,{...meta,'pi/no-settle':true});
+          const result=await this.call('browser_run_code',{code},s.timeoutMs??30000,{...meta,'pi/batch-final':end===steps.length,'pi/no-settle':true});
           const text=result.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');
           const values=JSON.parse(text.match(/### Result\s*\n([\s\S]*?)(?:\n### |$)/)?.[1]||'null');
           if(!Array.isArray(values)||!values.length||values.length>expressions.length||values.some(v=>!v||typeof v!=='object'||Array.isArray(v)))throw Error('Batch read returned invalid results');
@@ -202,7 +206,7 @@ export class ExtensionBrowserRuntime {
             if(n===firstError){stop=`第 ${i+n+1} 步失败，后续 ${steps.length-i-n-1} 步未执行`;break;}
           }
           i+=values.length-1;if(stop)break;
-        }else done.push({head,action:s.action,result:await this.execute(s,meta)});
+        }else done.push({head,action:s.action,result:await this.execute(s,meta,signal)});
       } catch(error) {
         done.push({head,action:s.action,error:error.message,code:error.code});
         stop=error.code==='PI_BATCH_CHANGED' ? `页面已变化，从第 ${i+1} 步起未执行（共 ${steps.length-i} 步）` : `第 ${i+1} 步失败，后续 ${steps.length-i-1} 步未执行`;
@@ -241,10 +245,11 @@ export class ExtensionBrowserRuntime {
     await this.log('extension-batch',{steps:steps.length,executed:done.length,stopped:stop||null});
     const skipped=done.filter(d=>d.code==='PI_BATCH_CHANGED'),failures=done.filter(d=>d.error&&d.code!=='PI_BATCH_CHANGED'),completed=done.filter(d=>!d.error).length;
     if(stop&&!text.endsWith(stop))text+=`\n[批量已停止] ${stop}`;
-    return {isError:failures.length>0,content:[{type:'text',text},...content],details:{action:'batch',steps:steps.length,attempted:done.length-skipped.length,executed:completed,failed:failures.length,notRun:steps.length-done.length+skipped.length,stopped:stop||null,outcome:failures.length?'error-or-unknown':skipped.length?'page-changed':'completed',mode:this.status().mode}};
+    return {isError:failures.length>0,content:[{type:'text',text},...content],details:{action:'batch',steps:steps.length,attempted:done.length-skipped.length,executed:completed,failed:failures.length,notRun:steps.length-done.length+skipped.length,stopped:stop||null,outcome:failures.length?'error-or-unknown':skipped.length?'page-changed':'completed',mode:this.status().mode,runtimeCodeSha256:this.runtimeCodeSha256}};
   }
-  async execute(p,stepMeta={}) {
-    if(p.action==='batch')return this.executeSteps(p.steps);
+  async execute(p,stepMeta={},signal) {
+    signal?.throwIfAborted();
+    if(p.action==='batch')return this.executeSteps(p.steps,signal);
     if(this.browser.id==='thorium'&&p.action==='close_tab'&&(this.needsNavigation||!this.child&&!this.starting)) {
       return {content:[{type:'text',text:'No live Thorium lease to clear. Other tabs were not touched.'}],details:{action:'close_tab',cleared:false,mode:this.status().mode}};
     }
@@ -257,7 +262,7 @@ export class ExtensionBrowserRuntime {
     const lightRead=thorium&&(p.action==='text'||p.action==='eval'&&isLightRead(p.expression));
     const meta={...stepMeta,'pi/deadline':Date.now()+timeout};
     let result;
-    const call=(name,args={},extra={})=>this.call(name,args,timeout,{...meta,...extra});
+    const call=(name,args={},extra={})=>{signal?.throwIfAborted();return this.call(name,args,timeout,{...meta,...extra});};
     const run=(code,extra={})=>call('browser_run_code',{code:`async (page) => { ${code} }`},extra);
     // The expression is data for page JavaScript, never part of MCP worker code.
     const read=(expression,light)=>{
@@ -331,7 +336,7 @@ export class ExtensionBrowserRuntime {
     }
     // A lightweight read already has an RPC result record; don't wait on a second disk write.
     if(!lightRead)await this.log('extension-action',{action:p.action});
-    return {content,details:{action:p.action,mode:this.status().mode}};
+    return {content,details:{action:p.action,mode:this.status().mode,runtimeCodeSha256:this.runtimeCodeSha256}};
   }
   async detach() {
     this.generation=(this.generation??0)+1;

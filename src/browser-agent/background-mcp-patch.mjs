@@ -102,6 +102,15 @@ export function patchThoriumToolScope(source) {
   const errorAnchor='          responseObject = formatError(messages.join("\\n\\n"));';
   if(!source.includes(errorAnchor))throw Error('Unsupported Playwright structured error layout');
   source=source.replace(errorAnchor,errorAnchor+'\n          if (error.code === "PI_BATCH_CHANGED") responseObject._meta = { "pi/outcome": "page-changed" };');
+  // Only downloads use the response event queue. Network history and console
+  // output already have their own official stores; don't duplicate them forever
+  // when a session uses only the light-read response path.
+  const eventQueue='      _addLogEntry(entry) {\n        this._recentEventEntries.push(entry);\n      }';
+  if(source.indexOf(eventQueue)<0||source.indexOf(eventQueue)!==source.lastIndexOf(eventQueue))throw Error('Unsupported Playwright event queue layout');
+  source=source.replace(eventQueue,'      _addLogEntry(entry) {\n        if (entry.type === "request" || entry.type === "console") return;\n        this._recentEventEntries.push(entry);\n      }');
+  const finish='          context.setRunningTool(void 0);';
+  if(source.indexOf(finish)<0||source.indexOf(finish)!==source.lastIndexOf(finish))throw Error('Unsupported Playwright tool-finalization layout');
+  source=source.replace(finish,'          await globalThis.__piFinishTool?.(context, responseObject);\n'+finish);
   const close='const onClose = () => backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);';
   if(!source.includes(close))throw Error('Unsupported Playwright close-disposal layout');
   return source.replace(close,'const onClose = () => globalThis.__piBackendClosed = backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);');

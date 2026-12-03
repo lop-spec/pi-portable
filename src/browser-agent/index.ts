@@ -69,7 +69,7 @@ export default async function browserAgentExtension(pi: ExtensionAPI) {
       signal?.throwIfAborted();
       const abort = () => { void runtime.detach().catch(error => console.error('[browser] abort-detach-failed:', error.message)); };
       signal?.addEventListener('abort', abort, { once: true });
-      try { return await runtime.execute(params); }
+      try { return await runtime.execute(params, {}, signal); }
       finally { signal?.removeEventListener('abort', abort); }
     },
   });
@@ -77,7 +77,7 @@ export default async function browserAgentExtension(pi: ExtensionAPI) {
     description: "Show the official Playwright Extension connection status",
     handler: async (_args, ctx) => {
       const status = runtime.status();
-      ctx.ui.notify(`browser active=${pi.getActiveTools().includes("browser")} running=${status.running} mode=${status.mode} broker=${status.brokerUrl} pid=${status.pid ?? "-"} profile=${status.profileDir}`, "info");
+      ctx.ui.notify(`browser active=${pi.getActiveTools().includes("browser")} running=${status.running} mode=${status.mode} broker=${status.brokerUrl} pid=${status.pid ?? "-"} profile=${status.profileDir} loadedHost=${status.runtimeCodeSha256}`, "info");
     },
   });
   pi.registerCommand("browser-close", {
