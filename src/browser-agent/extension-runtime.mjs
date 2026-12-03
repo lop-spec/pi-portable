@@ -50,8 +50,10 @@ export class ExtensionBrowserRuntime {
       mode: `${this.browser.id}-background-extension`, browser: this.browser.name, brokerUrl: this.brokerUrl, profileDir: this.profileDir, resident: true };
   }
   async log(event, details = {}) {
-    try { await (this.logReady??=fs.mkdir(path.dirname(this.logFile), {recursive:true})); await fs.appendFile(this.logFile, JSON.stringify({at:new Date().toISOString(), event, ...details})+'\n'); }
-    catch(error) { console.error(`[browser] log-write-failed: ${error.message}`); }
+    try {
+      await (this.logReady??=fs.mkdir(path.dirname(this.logFile), {recursive:true}).catch(error=>{this.logReady=null;throw error;}));
+      await fs.appendFile(this.logFile, JSON.stringify({at:new Date().toISOString(), event, ...details})+'\n');
+    } catch(error) { console.error(`[browser] log-write-failed: ${error.message}`); }
   }
   async ensureStarted() {
     if(this.closing)await this.closing;
@@ -192,10 +194,12 @@ export class ExtensionBrowserRuntime {
           const result=await this.call('browser_run_code',{code},s.timeoutMs??30000,{...meta,'pi/no-settle':true});
           const text=result.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');
           const values=JSON.parse(text.match(/### Result\s*\n([\s\S]*?)(?:\n### |$)/)?.[1]||'null');
-          if(!Array.isArray(values))throw Error('Batch read returned no structured result');
+          if(!Array.isArray(values)||!values.length||values.length>expressions.length||values.some(v=>!v||typeof v!=='object'||Array.isArray(v)))throw Error('Batch read returned invalid results');
+          const firstError=values.findIndex(v=>Object.hasOwn(v,'error'));
+          if(firstError<0 ? values.length!==expressions.length : firstError!==values.length-1||typeof values[firstError].error!=='string')throw Error('Batch read returned incomplete results');
           for(let n=0;n<values.length;n++){
-            const value=values[n];done.push({head:`=== [${i+n+1}/${steps.length}] eval`,action:'eval',...(value.error?{error:value.error}:{result:{content:[{type:'text',text:JSON.stringify(value.value)??'undefined'}]}})});
-            if(value.error){stop=`第 ${i+n+1} 步失败，后续 ${steps.length-i-n-1} 步未执行`;break;}
+            const value=values[n];done.push({head:`=== [${i+n+1}/${steps.length}] eval`,action:'eval',...(n===firstError?{error:value.error||'Page read failed'}:{result:{content:[{type:'text',text:JSON.stringify(value.value)??'undefined'}]}})});
+            if(n===firstError){stop=`第 ${i+n+1} 步失败，后续 ${steps.length-i-n-1} 步未执行`;break;}
           }
           i+=values.length-1;if(stop)break;
         }else done.push({head,action:s.action,result:await this.execute(s,meta)});
@@ -241,12 +245,16 @@ export class ExtensionBrowserRuntime {
   }
   async execute(p,stepMeta={}) {
     if(p.action==='batch')return this.executeSteps(p.steps);
+    if(this.browser.id==='thorium'&&p.action==='close_tab'&&(this.needsNavigation||!this.child&&!this.starting)) {
+      return {content:[{type:'text',text:'No live Thorium lease to clear. Other tabs were not touched.'}],details:{action:'close_tab',cleared:false,mode:this.status().mode}};
+    }
     if(this.needsNavigation&&p.action==='tabs')return {content:[{type:'text',text:JSON.stringify({...this.status(),needsNavigation:true})}],details:{action:'tabs',stale:true}};
     if(this.needsNavigation && !['close','close_tab'].includes(p.action) && !(['open','goto','new_tab'].includes(p.action) && p.url)) {
       await this.log('extension-stale-target-blocked',{action:p.action,reason:'Connection invalidated; explicit URL required before reusing page state or refs'});
       throw new Error('Browser connection was invalidated. Use open/goto with the intended URL, then read back state and obtain fresh refs. The failed operation was not replayed.');
     }
     const timeout=p.timeoutMs??30000,thorium=this.browser.id==='thorium';
+    const lightRead=thorium&&(p.action==='text'||p.action==='eval'&&isLightRead(p.expression));
     const meta={...stepMeta,'pi/deadline':Date.now()+timeout};
     let result;
     const call=(name,args={},extra={})=>this.call(name,args,timeout,{...meta,...extra});
@@ -260,15 +268,28 @@ export class ExtensionBrowserRuntime {
       return call('browser_run_code',{code:`${light?NO_SETTLE_PREFIX:'async page => {\n'}${code} }`},light?{'pi/no-settle':true}:{});
     };
     const snap=()=>call('browser_snapshot');
-    const targetAction=async body=>run(`const element=await ${this.locator(p)}.elementHandle(); if(!element)throw Error('Target not found'); try { if(page.__piBatchDoc && ${!!stepMeta['pi/batch']}){const frame=await element.ownerFrame();const doc=frame===page.mainFrame()?page.__piBatchDoc:page.__piBatchFrames?.get(frame);if(!doc||!await doc.evaluate((d,e)=>d===e.ownerDocument,element))throw Error('PI_BATCH_CHANGED: target belongs to a new document');} ${body} return {url:page.url(),title:await page.title()}; } finally { await element.dispose(); }`,{'pi/action-snapshot':true});
+    const targetAction=body=>run(`
+      const element=await ${this.locator(p)}.elementHandle();
+      if(!element)throw Error('Target not found');
+      try {
+        if(page.__piBatchDoc && ${!!stepMeta['pi/batch']}) {
+          const frame=await element.ownerFrame(),main=frame===page.mainFrame();
+          const doc=main?page.__piBatchDoc:page.__piBatchFrames?.get(frame),href=page.__piBatchHref;
+          const same=doc&&await doc.evaluate((d,{element,href})=>d===element.ownerDocument&&(href===null||location.href===href),{element,href:main?href:null});
+          if(!same||page.url()!==href)throw Object.assign(Error('PI_BATCH_CHANGED: target document or URL changed'),{code:'PI_BATCH_CHANGED'});
+        }
+        ${body}
+        return {url:page.url(),title:await page.title()};
+      } finally { await element.dispose(); }
+    `,{'pi/action-snapshot':true});
     if(p.url){const url=new URL(p.url);if(!['http:','https:'].includes(url.protocol)&&p.url!=='about:blank')throw new Error('Only http(s) and about:blank navigation is allowed');}
     switch(p.action) {
       case 'open': case 'goto':
         if(p.action==='goto'&&!p.url)throw new Error('url is required');
         result=p.url?await call('browser_navigate',{url:p.url}):await snap();break;
       case 'snapshot': result=await snap();break;
-      case 'text': {const expression=`({url:location.href,title:document.title,text:(document.body?.innerText||'').slice(0,${Number(p.maxChars??60000)})})`;result=thorium?await read(expression,true):await call('browser_evaluate',{function:`() => (${expression})`});break;}
-      case 'eval': if(!p.expression)throw new Error('expression is required'); result=thorium?await read(p.expression,isLightRead(p.expression)):await call('browser_evaluate',{function:`() => (${p.expression})`});break;
+      case 'text': {const expression=`({url:location.href,title:document.title,text:(document.body?.innerText||'').slice(0,${Number(p.maxChars??60000)})})`;result=thorium?await read(expression,lightRead):await call('browser_evaluate',{function:`() => (${expression})`});break;}
+      case 'eval': if(!p.expression)throw new Error('expression is required'); result=thorium?await read(p.expression,lightRead):await call('browser_evaluate',{function:`() => (${p.expression})`});break;
       case 'click': if(thorium)result=await targetAction('await element.click();');else if(p.ref)result=await call('browser_click',{ref:p.ref});else {await run(`await ${this.locator(p)}.click();`);result=await snap();}break;
       case 'type': if(p.value===undefined)throw new Error('value is required'); if(thorium)result=await targetAction(`await element.fill(${JSON.stringify(p.value)});${p.submit?"if(!await element.evaluate(e=>e.isConnected))throw Error('Input replaced after fill; not submitted'); await element.press('Enter');":''}`);else if(p.ref)result=await call('browser_type',{ref:p.ref,text:p.value,submit:p.submit??false});else {await run(`await ${this.locator(p)}.fill(${JSON.stringify(p.value)});${p.submit?`await ${this.locator(p)}.press('Enter');`:''}`);result=await snap();}break;
       case 'press': if(!p.key)throw new Error('key is required'); if(p.ref||p.selector||p.role||p.targetText){if(thorium)result=await targetAction(`await element.press(${JSON.stringify(p.key)});`);else{await run(`await ${this.locator(p)}.press(${JSON.stringify(p.key)});`);result=await snap();}}else result=await call('browser_press_key',{key:p.key});break;
@@ -299,7 +320,7 @@ export class ExtensionBrowserRuntime {
     for(const item of result.content||[]) {
       if(item.type!=='text'){content.push(item);continue;}
       let text=this.redact?.(item.text)??item.text;
-      if(thorium&&(p.action==='text'||p.action==='eval'&&isLightRead(p.expression)))text=text.replace(/\n### Ran Playwright code[\s\S]*?(?=\n### |$)/,'');
+      if(lightRead)text=text.replace(/\n### Ran Playwright code[\s\S]*?(?=\n### |$)/,'');
       const links=[...text.matchAll(/\[Snapshot\]\(([^\r\n]+\.yml)\)/g)];
       // 非 snapshot 动作附带的快照只留开头：09-25~10-02 的 55 次大结果（均 4 万字符）里仅 2 次下一步用了其中的 ref。
       const snapCap=p.action==='snapshot'?45000:SIDE_SNAPSHOT_CHARS;
@@ -308,7 +329,8 @@ export class ExtensionBrowserRuntime {
       if(text.length>60000){const file=path.join(this.outputDir,`result-${Date.now()}.txt`);await fs.writeFile(file,text,'utf8');await this.log('extension-result-truncated',{file,chars:text.length});text=text.slice(0,60000)+`\n[Truncated; full text: ${file}]`;}
       content.push({type:'text',text:this.redact?.(text)??text});
     }
-    await this.log('extension-action',{action:p.action});
+    // A lightweight read already has an RPC result record; don't wait on a second disk write.
+    if(!lightRead)await this.log('extension-action',{action:p.action});
     return {content,details:{action:p.action,mode:this.status().mode}};
   }
   async detach() {
