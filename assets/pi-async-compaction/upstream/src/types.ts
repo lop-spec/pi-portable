@@ -73,7 +73,6 @@ export interface RuntimeState {
 	jobCounter: number;
 	applyInFlight: JobCorrelation | undefined;
 	lastHandedOff: JobCorrelation | undefined;
-	autoResumeAfterCompaction: JobCorrelation | undefined;
 	lifecycleObserver: AsyncCompactionLifecycleObserver | undefined;
 	lifecycleStartedAtMs: number | undefined;
 }
