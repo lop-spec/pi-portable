@@ -109,7 +109,7 @@ export class ExtensionBrowserRuntime {
       }
     });
     child.stderr.on('data',data=>{void this.log('extension-mcp-stderr',{pid:child.pid,bytes:data.length,reason:'Worker diagnostic received; raw text not retained'});});
-    const fail=error=>{if(this.child!==child)return;this.child=null;this.needsNavigation=true;for(const request of this.pending.values()){clearTimeout(request.timer);request.reject(error);}this.pending.clear();};
+    const fail=error=>{if(this.child!==child)return;this.generation=(this.generation??0)+1;this.child=null;this.needsNavigation=true;for(const request of this.pending.values()){clearTimeout(request.timer);request.reject(error);}this.pending.clear();};
     child.stdin.on('error',error=>{error.code??='PI_TRANSPORT';fail(error);child.kill();});
     child.on('error',error=>{void this.log('extension-mcp-start-failed',{reason:error.code});fail(error);});
     child.on('exit',(code)=>{void this.log('extension-mcp-exit',{pid:child.pid,code});fail(new Error(`Playwright extension MCP exited (${code})`));});
