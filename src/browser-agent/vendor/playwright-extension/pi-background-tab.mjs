@@ -43,8 +43,10 @@ const MODEL_ORIGINS = new Set([
 export function isModelTabUrl(url) {
   try { const parsed = new URL(url); return parsed.protocol === 'https:' && MODEL_ORIGINS.has(parsed.origin); } catch { return false; }
 }
+const urlFingerprint=async url=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(url))),x=>x.toString(16).padStart(2,'0')).join('');
 export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
-  let ids, origins = {}, modelPinOwners = {}, identity = {}, dirty = false, tail = Promise.resolve();
+  let ids, origins = {}, urlHashes = {}, modelPinOwners = {}, identity = {}, dirty = false, tail = Promise.resolve();
+  const lastUrls=new Map(),surrendered=new Set();
   const leases = new Map(), revisions = new Map(), manualPinRevisions = new Map(), expectedPins = new Map(), expectedRetirements = new Set();
   const validId = id => Number.isInteger(id) && id >= 0;
   const revision = id => revisions.get(id) || 0;
@@ -75,18 +77,19 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
       identity = {...saved};
     } else throw new Error('Invalid background tab pool identity; refusing to overwrite it');
     ids = nextIds; origins = nextOrigins; modelPinOwners = nextPins;
+    urlHashes=Object.fromEntries(Object.entries(saved?.urlHashes||{}).filter(([id,hash])=>nextIds.includes(Number(id))&&/^[a-f0-9]{64}$/.test(hash)));
   }
   async function persist() {
     dirty = true;
     // Preserve version-2 extension fields, and do not add ownership to old manual pins.
-    const value = {...identity,version:2,tabIds:[...ids],origins:{...origins}};
+    const value = {...identity,version:2,tabIds:[...ids],origins:{...origins},urlHashes:{...urlHashes}};
     if (Object.keys(modelPinOwners).length || Object.hasOwn(identity,'modelPinOwners')) value.modelPinOwners = {...modelPinOwners};
     await storage.set(value);
     identity = value; dirty = false;
   }
   function dropIdentity(id) {
     delete origins[id]; delete modelPinOwners[id]; expectedPins.delete(id); expectedRetirements.delete(id);
-    revisions.delete(id);manualPinRevisions.delete(id);
+    revisions.delete(id);manualPinRevisions.delete(id);delete urlHashes[id];lastUrls.delete(id);surrendered.delete(id);
   }
   async function forgetPin(id) {
     await loadIdentity();
@@ -163,12 +166,17 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
       throw error;
     }
   }
+  api.tabs.onActivated?.addListener(({tabId})=>{if(ids?.includes(tabId))surrendered.add(tabId);});
+  api.tabs.onRemoved?.addListener(id=>{if(ids?.includes(id)){dropIdentity(id);ids=ids.filter(x=>x!==id);dirty=true;}});
   api.tabs.onUpdated.addListener((id, change) => {
     if (ids && !ids.includes(id)) return;
     // Status-only events may be restoration/startup noise, not a URL navigation.
     const navigation = Object.hasOwn(change,'url');
     const ownRetirement = navigation && expectedRetirements.has(id) && change.url === 'about:blank';
-    if (navigation) expectedRetirements.delete(id);
+    if (navigation) {
+      expectedRetirements.delete(id);
+      if([...leases.values()].includes(id)&&!surrendered.has(id))lastUrls.set(id,change.url);
+    }
     let manualPin = false;
     if (typeof change.pinned === 'boolean') {
       if (expectedPins.has(id) && expectedPins.get(id) === change.pinned) expectedPins.delete(id);
@@ -208,9 +216,12 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
       const candidate = live.get(id);
       const url = tabUrl(candidate);
       const origin = originOf(url, ownConnectionUrl);
+      const fingerprint=await urlFingerprint(url);
       const reason = reserved.has(id) ? 'leased' : attached.has(id) ? 'debugger-attached' : candidate.active ? 'user-active' : candidate.discarded ? 'discarded' : candidate.pendingUrl ? 'navigating' :
         !(/^(https?:\/\/|about:blank$)/.test(url) || origin === 'connect') ? 'unsupported-page' :
-        origins[id] !== undefined ? (origin === origins[id] ? null : 'foreign-navigation') :
+        surrendered.has(id) ? 'foreign-navigation' :
+        urlHashes[id] ? (urlHashes[id]===fingerprint?null:'foreign-navigation') :
+        origins[id] !== undefined ? (origin === origins[id] && (origin==='about:blank'||origin==='connect') ? null : 'unrecorded-history') :
         (origin === 'about:blank' || origin === 'connect' ? null : 'unrecorded-history');
       // A tab someone else navigated is theirs now: drop the identity, never clear the page.
       if (reason === 'foreign-navigation' || reason === 'unrecorded-history') { abandoned.push(id); console.info('[pi-background] pool-tab-abandoned', id, reason, origin); continue; }
@@ -249,6 +260,8 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
     // failure keep it in memory so a retry cannot create an orphan on every call.
     const handedOrigin = originOf(allocationUrl, ownConnectionUrl);
     if (origins[tab.id] !== handedOrigin) { origins[tab.id] = handedOrigin; dirty = true; }
+    const fingerprint=await urlFingerprint(allocationUrl);
+    if(urlHashes[tab.id]!==fingerprint){urlHashes[tab.id]=fingerprint;dirty=true;}
     if (dirty) await persist();
     const currentTargets = await api.debugger.getTargets();
     tab = await api.tabs.get(tab.id);
@@ -276,29 +289,31 @@ export function createFixedTabPool(api = chrome, storage = tabIdentityStorage) {
     // Acquisition never changes pin state, including old policy pins and manual pins.
     // Origin was persisted before the final liveness check, so no storage await
     // can grant a lease after a user activation or navigation during that write.
+    lastUrls.set(tab.id,tabUrl(tab));
     leases.set(owner, tab.id);
     console.info('[pi-background] leased background pool tab', tab.id);
     return tab;
   }
   return {
     acquire(owner) { return enqueue(() => acquire(owner),'pool-acquire-failed'); },
+    resetForBrowserStart(){return enqueue(async()=>{
+      await loadIdentity();ids=[];origins={};urlHashes={};modelPinOwners={};
+      lastUrls.clear();surrendered.clear();revisions.clear();manualPinRevisions.clear();
+      expectedPins.clear();expectedRetirements.clear();leases.clear();await persist();
+    },'pool-browser-start-reset-failed');},
     release(owner) {
       if (!leases.has(owner)) return false;
       const tabId = leases.get(owner);
       console.info('[pi-background] released background pool tab', tabId);
       leases.delete(owner);
-      // Serialized with allocations and navigation policy, without clearing the page.
-      void enqueue(async () => {
-        const observedRevision = revision(tabId);
-        const tab = await api.tabs.get(tabId);
-        if (revision(tabId) !== observedRevision) {
-          console.info('[pi-background] release-record-raced-navigation', tabId); return;
-        }
-        if (!ids.includes(tabId)) return;
-        origins[tabId] = originOf(tabUrl(tab), api.runtime.getURL('connect.html'));
-        await persist();
-      },'release-record-failed').catch(() => {});
-      return true;
+      // Capture before yielding; do not adopt a URL read after returning the lease.
+      const url=lastUrls.get(tabId),handed=surrendered.has(tabId);
+      return enqueue(async () => {
+        if(!ids.includes(tabId))return true;
+        if(handed||url===undefined){ids=ids.filter(x=>x!==tabId);dropIdentity(tabId);}
+        else {origins[tabId]=originOf(url,api.runtime.getURL('connect.html'));urlHashes[tabId]=await urlFingerprint(url);}
+        await persist();return true;
+      },'release-record-failed');
     },
   };
 }

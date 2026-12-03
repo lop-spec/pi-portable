@@ -16,17 +16,18 @@ export function readDailyBrowserSelection({dataRoot, userHome=os.userInfo().home
       throw new Error('Invalid machine-local browser configuration; refusing another browser');
     }
   }
-  const id=config?.browser??'thorium';
-  if(!config || typeof config!=='object' || Array.isArray(config) || !['thorium','quark'].includes(id)) {
+  const id=config?.browser??'jisu';
+  if(!config || typeof config!=='object' || Array.isArray(config) || !['thorium','quark','jisu'].includes(id)) {
     console.error('[browser] daily-browser-config-unsupported');
-    throw new Error('browser-config.json browser must be thorium or quark; no fallback is allowed');
+    throw new Error('browser-config.json browser must be thorium, quark or jisu; no fallback is allowed');
   }
   if(config.playwrightModule!==undefined && (typeof config.playwrightModule!=='string'||!path.isAbsolute(config.playwrightModule))) {
     console.error('[browser] playwright-module-config-invalid');
     throw new Error('Configured playwrightModule must be an absolute file path');
   }
-  const name=id==='quark'?'Quark':'Thorium';
-  return {id,name,profileDir:path.join(userHome,'AppData','Local',name,'User Data'),playwrightModule:config.playwrightModule};
+  const name=id==='jisu'?'极速浏览器':id==='quark'?'Quark':'Thorium';
+  return {id,name,profileDir:path.join(userHome,'AppData','Local',id==='jisu'?'JisuBrowser':name,'User Data'),
+    brokerUrl:`http://127.0.0.1:${id==='jisu'?18774:18773}`,playwrightModule:config.playwrightModule};
 }
 
 export async function resolveDailyPlaywrightModule(selection,resolve) {
@@ -53,6 +54,10 @@ export function queryQuarkAppPath({run=spawnSync,platform=process.platform}={}) 
 }
 
 export function resolveDailyBrowserExecutable(selection,{env=process.env,exists=fs.existsSync,userHome=os.userInfo().homedir,queryAppPath=queryQuarkAppPath}={}) {
+  if(selection.id==='jisu') {
+    const file=path.join(userHome,'AppData','Local','Programs','JisuBrowser','jisu-browser.exe');
+    return exists(file)?file:null;
+  }
   if(selection.id==='thorium')return resolveThoriumExecutable({env,exists,userHome});
   if(selection.id!=='quark')throw new Error('Unsupported daily browser');
   const registered=queryAppPath();

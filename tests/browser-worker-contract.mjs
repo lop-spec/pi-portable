@@ -30,3 +30,18 @@ await timers.shift().fn();
 assert.equal(opened,1,'Reject unpaired invitations before opening tabs');
 assert.equal(timers.at(-1).delay,1000,'Malformed ticket does not block subsequent valid invitations');
 console.log('PASS direct worker heartbeat, local pairing, authenticated poll/ack/events, idempotence, token rejection; no offscreen API');
+
+// A pending handshake in one poll must not hold the next poll's independent ticket.
+{
+ const timers=[],acks=[];let releaseA,tickets=[{id:'A',url:'https://fixture.test/?token='+token}];
+ const b=createWorkerBridge({api:{runtime:{getURL:p=>'fixture://'+p,getPlatformInfo:async()=>{}}},later:(fn,ms)=>timers.push(fn),
+  openConnection:async url=>{if(url.includes('slot=A'))return new Promise(ok=>{releaseA=()=>ok({success:true,tabId:1});});return {success:true,tabId:2};},
+  request:async(url,options)=>{if(url.startsWith('fixture:'))return {ok:true,json:async()=>({token})};if(url.endsWith('/ack'))acks.push(JSON.parse(options.body));return {ok:true,json:async()=>url.endsWith('/poll')?{tickets}:{ok:true}};}
+ });
+ tickets[0].url+='&slot=A';const started=b.start();await new Promise(ok=>setImmediate(ok));
+ assert(releaseA);assert(timers.length,'Next poll scheduled before A handshakes');
+ tickets=[{id:'B',url:'https://fixture.test/?token='+token+'&slot=B'}];await timers.shift()();await new Promise(ok=>setImmediate(ok));
+ assert(acks.some(x=>x.id==='B'&&x.success),'B acknowledgement must not wait for A');
+ releaseA();await started;assert(acks.some(x=>x.id==='A'&&x.success));
+ console.log('PASS independent next-poll invitation is not blocked by a slow prior handshake');
+}

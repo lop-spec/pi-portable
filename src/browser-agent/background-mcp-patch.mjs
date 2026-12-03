@@ -31,15 +31,15 @@ export function patchBackgroundAutomaticSnapshots(source) {
           try {
             const count = await Promise.race([
               this._context.currentTabOrDie().page.evaluate(() => document.getElementsByTagName("*").length),
-              new Promise(resolve => { piTimer = setTimeout(() => resolve(0), 500); })
+              new Promise(resolve => { piTimer = setTimeout(() => resolve(globalThis.__piThoriumReadSafety ? -1 : 0), 500); })
             ]);
-            if (typeof count === "number" && count > 3000) {
+            if (typeof count === "number" && (count > 3000 || count === -1)) {
               piSnapshotNodes = count;
               this._includeSnapshot = "none";
             }
-          } catch {} finally { clearTimeout(piTimer); }
+          } catch { if (globalThis.__piThoriumReadSafety) { this._includeSnapshot = "none"; piSnapshotNodes = -1; } } finally { clearTimeout(piTimer); }
         }
-        if (piSnapshotNodes) addSection("Snapshot", ["Automatic snapshot skipped for large page (" + piSnapshotNodes + " nodes). Use browser action=snapshot for fresh refs."]);
+        if (piSnapshotNodes) addSection("Snapshot", [piSnapshotNodes === -1 ? "Automatic snapshot omitted because the page probe did not complete. Use browser action=snapshot for fresh refs." : "Automatic snapshot skipped for large page (" + piSnapshotNodes + " nodes). Use browser action=snapshot for fresh refs."]);
 `;
   return source.replace(marker,guard+marker);
 }
@@ -93,6 +93,15 @@ export function patchThoriumToolScope(source) {
             response2.addTextResult("Action completed; optional snapshot failed (no action replayed). Request an explicit snapshot for fresh refs.");
             responseObject = await response2.serialize();
           }`);
+  const readResult='        const codegen2 = this._context.config.codegen ?? "typescript";';
+  if(source.indexOf(readResult)<0||source.indexOf(readResult)!==source.lastIndexOf(readResult))throw Error('Unsupported Playwright result envelope layout');
+  source=source.replace(readResult,'        if (globalThis.__piSkipCompletionWait?.() && !this._errors.length) return sections;\n'+readResult);
+  const fileWrite='this._context.redactSecrets(data), "utf-8"';
+  if(!source.includes(fileWrite))throw Error('Unsupported Playwright output redaction layout');
+  source=source.replace(fileWrite,'globalThis.__piRedactOutput(this._context.redactSecrets(data)), "utf-8"');
+  const errorAnchor='          responseObject = formatError(messages.join("\\n\\n"));';
+  if(!source.includes(errorAnchor))throw Error('Unsupported Playwright structured error layout');
+  source=source.replace(errorAnchor,errorAnchor+'\n          if (error.code === "PI_BATCH_CHANGED") responseObject._meta = { "pi/outcome": "page-changed" };');
   const close='const onClose = () => backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);';
   if(!source.includes(close))throw Error('Unsupported Playwright close-disposal layout');
   return source.replace(close,'const onClose = () => globalThis.__piBackendClosed = backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);');

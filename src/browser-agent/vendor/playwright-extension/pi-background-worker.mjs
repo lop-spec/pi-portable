@@ -4,7 +4,7 @@ import {backgroundConfig} from './pi-background-config.mjs';
 // Keep the local invitation bridge alive without an offscreen document or tab.
 export function createWorkerBridge({openConnection, closeConnection=async()=>{}, api=chrome, request=fetch, later=setTimeout}) {
   let started=false, token, pairing, lastFailure='';
-  const seen=new Map();
+  const seen=new Map(),inflight=new Map();
   async function getToken() {
     if(token)return token;
     if(!pairing)pairing=(async()=>{
@@ -33,7 +33,9 @@ export function createWorkerBridge({openConnection, closeConnection=async()=>{},
       await api.runtime.getPlatformInfo();
       const {tickets}=await send('/poll');
       if(lastFailure){console.info('[pi-background] worker-bridge-recovered');lastFailure='';}
-      await Promise.all(tickets.map(async ticket=>{
+      for(const ticket of tickets){
+        const key=ticket.id+(ticket.cancel?':cancel':'');if(inflight.has(key))continue;
+        const task=(async()=>{
         if(ticket.cancel){await closeConnection(ticket.url);await send('/ack',{id:ticket.id,success:false,error:'Invitation cancelled'});return;}
         if(seen.has(ticket.id))return;
         seen.set(ticket.id,performance.now());let opened=false;
@@ -48,7 +50,10 @@ export function createWorkerBridge({openConnection, closeConnection=async()=>{},
           if(opened)await closeConnection(ticket.url).catch(()=>{});
           console.error('[pi-background] invitation-ack-failed; own connection closed');
         }
-      }));
+        })();
+        inflight.set(key,task);
+        void task.catch(()=>console.error('[pi-background] invitation-operation-failed')).finally(()=>inflight.delete(key));
+      }
       for(const [id,time] of seen)if(performance.now()-time>300000)seen.delete(id);
     } catch(error) {
       lastFailure=error.message;delay=5000;
@@ -56,7 +61,7 @@ export function createWorkerBridge({openConnection, closeConnection=async()=>{},
     } finally {later(tick,delay);}
   }
   return {
-    async start(){if(started)return;started=true;await tick();},
+    async start(){if(started)return;started=true;await tick();await Promise.allSettled([...inflight.values()]);},
     async event(event){await send('/event',event);},
   };
 }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+const hash=url=>createHash('sha256').update(url).digest('hex');
 import * as stores from './vendor/playwright-extension/pi-background-tab.mjs';
 
 function event() {
@@ -77,11 +79,11 @@ test('a newly created tab that starts a different navigation is not leased or cl
 test('migrates and reuses the idle owned tab, never an ordinary user tab',async()=>{
   const f=fixture(7,[{id:7},{id:8}]),p=f.pool();
   assert.equal((await p.acquire('A')).id,7);
-  assert.deepEqual(f.saved,{version:2,tabIds:[7],origins:{7:'about:blank'}});
+  assert.deepEqual(f.saved,{version:2,tabIds:[7],origins:{7:'about:blank'},urlHashes:{7:hash('about:blank')}});
   assert.equal(f.calls.length,0);
 });
 test('a pooled tab that someone else navigated while idle is abandoned untouched',async()=>{
-  const f=fixture({version:2,tabIds:[7,8],origins:{7:'https://chatgpt.com',8:'https://chatgpt.com'}},[{id:7,url:'https://zq7zwf7c9ls.feishu.cn/ai/projects'},{id:8,url:'https://chatgpt.com/?temporary-chat=true'}]);
+  const f=fixture({version:2,tabIds:[7,8],origins:{7:'https://chatgpt.com',8:'https://chatgpt.com'},urlHashes:{7:hash('https://chatgpt.com/c/1'),8:hash('https://chatgpt.com/?temporary-chat=true')}},[{id:7,url:'https://zq7zwf7c9ls.feishu.cn/ai/projects'},{id:8,url:'https://chatgpt.com/?temporary-chat=true'}]);
   const a=await f.pool().acquire('A');
   assert.equal(a.id,8,'the tab still on its released origin is reused');
   assert.deepEqual(f.saved.tabIds,[8],'the navigated tab is no longer a pool identity');
@@ -97,11 +99,11 @@ test('an owned tab with no origin record on an ordinary page is abandoned, blank
 test('release records the origin and a reloaded pool reuses the same-origin tab',async()=>{
   const f=fixture({version:2,tabIds:[7]},[{id:7}]),p=f.pool();
   assert.equal((await p.acquire('A')).id,7);
-  f.tabs.get(7).url='https://chatgpt.com/c/abc';
-  assert.equal(p.release('A'),true);
+  navigate(f,7,'https://chatgpt.com/c/abc');
+  assert.equal(await p.release('A'),true);
   assert.equal((await p.acquire('B')).id,7,'same pool instance sees the record');
   assert.equal(f.saved.origins[7],'https://chatgpt.com');
-  p.release('B');await settle();
+  await p.release('B');await settle();
   assert.equal((await f.pool().acquire('C')).id,7,'a fresh pool instance (worker reload) trusts the persisted record');
   f.tabs.get(7).url='https://auth.openai.com/login';
   assert.notEqual((await f.pool().acquire('D')).id,7,'an origin change after the record is foreign');
@@ -117,8 +119,8 @@ test('parallel clients get different background tabs, release permits reuse',asy
   assert.equal(new Set([a.id,b.id,c.id]).size,3);
   assert.equal(f.calls.filter(c=>c[0]==='create').length,2);
   for(const call of f.calls.filter(c=>c[0]==='create'))assert.equal(call[1].active,false);
-  assert.equal(p.release('unknown'),false);
-  assert.equal(p.release('A'),true);
+  assert.equal(await p.release('unknown'),false);
+  assert.equal(await p.release('A'),true);
   assert.equal((await p.acquire('D')).id,a.id);
   assert.equal((await p.acquire('B')).id,b.id);
 });
@@ -382,7 +384,7 @@ test('managed ordinary pages and about:blank do not pin',async()=>{
 });
 test('policy ownership survives worker replacement and unpins on a later non-model navigation only',async()=>{
   const f=await managed({}, {customField:{keep:42}});
-  navigate(f,7,'https://chatgpt.com/c/1');await settle();f.p.release('A');await settle();
+  navigate(f,7,'https://chatgpt.com/c/1');await settle();await f.p.release('A');await settle();
   assert.equal(f.saved.modelPinOwners[7],'owned');
   f.api.tabs.onUpdated.clear();f.p=f.pool();await f.p.acquire('B');
   assert.equal(f.tabs.get(7).pinned,true,'acquire must not change a persisted policy pin');
@@ -409,7 +411,7 @@ test('manual unpin and repin relinquishes policy ownership; later navigation doe
   assert.equal(f.tabs.get(7).pinned,true);assert.equal(f.calls.length,0);
 });
 test('existing pins are untouched on startup, acquire and legacy ensure, even off allowlist',async()=>{
-  const f=fixture({version:2,tabIds:[7],origins:{7:'https://example.test'},modelPinOwners:{7:'owned'}},[{id:7,url:'https://example.test'}]);
+  const f=fixture({version:2,tabIds:[7],origins:{7:'https://example.test'},urlHashes:{7:hash('https://example.test')},modelPinOwners:{7:'owned'}},[{id:7,url:'https://example.test'}]);
   const p=f.pool();await settle();assert.equal(f.calls.length,0);
   await p.acquire('A');assert.equal(f.calls.length,0);assert.equal(f.tabs.get(7).pinned,true);
   const g=fixture(7,[{id:7,url:'https://example.test'}]);
@@ -523,7 +525,7 @@ test('navigation in flight during pin write converges to unpinned without any na
   navigate(f,7,'https://chatgpt.com');await settle();assert.equal(f.tabs.get(7).pinned,false);assert.equal(f.calls.length,2);onlyPins(f);
 });
 test('same-origin navigation between query and get is still a refused allocation',async()=>{
-  const f=fixture({version:2,tabIds:[7],origins:{7:'https://chatgpt.com'}},[{id:7,url:'https://chatgpt.com/c/a',pinned:true}]),query=f.api.tabs.query,p=f.pool();
+  const f=fixture({version:2,tabIds:[7],origins:{7:'https://chatgpt.com'},urlHashes:{7:hash('https://chatgpt.com/c/a')}},[{id:7,url:'https://chatgpt.com/c/a',pinned:true}]),query=f.api.tabs.query,p=f.pool();
   f.api.tabs.query=async filter=>{const snapshot=await query(filter);navigate(f,7,'https://chatgpt.com/c/b');return snapshot;};
   await assert.rejects(p.acquire('A'),/navigated during allocation/);await settle();assert.equal(f.calls.length,0);
 });
@@ -554,15 +556,47 @@ test('acquire retiring a legacy connection does not indirectly revoke its existi
   assert.equal(f.tabs.get(7).pinned,false);onlyPins(f);
 });
 test('idle managed identities do not pin a manual model navigation without a live lease',async()=>{
-  const f=await managed();assert.equal(f.p.release('A'),true);await settle();f.calls.length=0;
+  const f=await managed();assert.equal(await f.p.release('A'),true);await settle();f.calls.length=0;
   navigate(f,7,'https://chatgpt.com/c/manual');await settle();
   assert.equal(f.tabs.get(7).pinned,false);assert.equal(f.calls.length,0);
   assert.equal(f.saved.modelPinOwners?.[7],undefined);
 });
 test('lease released during policy persistence blocks the pending automatic pin',async()=>{
-  const f=await managed(),set=f.storage.set;let once=true;
-  f.storage.set=async value=>{await set(value);if(once){once=false;assert.equal(f.p.release('A'),true);}};
-  navigate(f,7,'https://chatgpt.com/c/released');await settle();
+  const f=await managed(),set=f.storage.set;let once=true,released;
+  f.storage.set=async value=>{await set(value);if(once){once=false;released=f.p.release('A');}};
+  navigate(f,7,'https://chatgpt.com/c/released');await settle();assert.equal(await released,true);
   assert.equal(f.tabs.get(7).pinned,false);assert.equal(f.calls.length,0);
   assert.equal(f.saved.modelPinOwners?.[7],undefined);
+});
+
+test('same-origin idle record change is not mistaken for the released document',async()=>{
+ const f=fixture({version:2,tabIds:[7],origins:{7:'https://example.test'},urlHashes:{7:hash('https://example.test/record/a')}},[{id:7,url:'https://example.test/record/b'}]);
+ assert.notEqual((await f.pool().acquire('A')).id,7);assert.equal(f.tabs.get(7).url,'https://example.test/record/b');
+});
+test('release never adopts a manual URL observed after ownership ended',async()=>{
+ const f=await managed();navigate(f,7,'https://example.test/a');await settle();
+ const released=f.p.release('A');navigate(f,7,'https://example.test/b');await released;
+ assert.equal(f.saved.urlHashes[7],hash('https://example.test/a'));
+ assert.notEqual((await f.p.acquire('B')).id,7);
+});
+test('browser startup forgets tab numbers without changing tabs; worker reload retains fingerprints',async()=>{
+ const f=await managed();navigate(f,7,'https://example.test/a');await f.p.release('A');
+ const p=f.pool();assert.equal((await p.acquire('B')).id,7);await p.release('B');
+ f.calls.length=0;await p.resetForBrowserStart();assert.deepEqual(f.saved.tabIds,[]);assert.equal(f.calls.length,0);
+ assert.notEqual((await p.acquire('C')).id,7);assert.equal(f.tabs.get(7).url,'https://example.test/a');
+});
+test('user activation ends a normal lease but explicit handoff remains supported',async()=>{
+ const f=fixture(7,[{id:7}]),{RelayConnection}=await extension(f),r=new RelayConnection(new f.Socket('ws://127.0.0.1/a'));
+ r.setOwnedTab(7);await r._handleCommand({method:'chrome.debugger.attach',params:[{tabId:7},'1.3']});
+ f.api.tabs.onActivated.fire({tabId:7});await settle();assert.equal(f.attached.has(7),false);
+ await assert.rejects(r._handleCommand({method:'chrome.debugger.sendCommand',params:[{tabId:7},'Runtime.evaluate',{expression:'1'}]}),/closed/);
+});
+test('temporary screenshot frames are acknowledged privately while explicit recording frames are forwarded',async()=>{
+ const f=fixture(7,[{id:7}]),{RelayConnection}=await extension(f),socket=new f.Socket('ws://127.0.0.1/c'),r=new RelayConnection(socket);
+ r.setOwnedTab(7);r._notifyTabAttached(7);r._captureTargets.add('');
+ r._onChromeEvent('chrome.debugger.onEvent',[{tabId:7},'Page.screencastFrame',{sessionId:1,data:'private-wakeup'}]);
+ assert.equal(socket.sent.some(x=>x.params?.[1]==='Page.screencastFrame'),false);
+ assert.equal(f.calls.at(-1)[2],'Page.screencastFrameAck');
+ r._explicitRecording.add('');r._onChromeEvent('chrome.debugger.onEvent',[{tabId:7},'Page.screencastFrame',{sessionId:2,data:'explicit'}]);
+ assert.equal(socket.sent.at(-1).params[1],'Page.screencastFrame');await r.close('test complete');
 });

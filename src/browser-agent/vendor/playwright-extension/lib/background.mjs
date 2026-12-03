@@ -1,6 +1,6 @@
 // Modified for Pi: one leased background tab per client, idle reuse, no foreground requests.
 import {createFixedTabPool, retireConnectionPages} from '../pi-background-tab.mjs';
-import {startBackgroundService} from '../pi-background-service.mjs';
+import {startBackgroundService,workerBridgeSource} from '../pi-background-service.mjs';
 // Based on Microsoft Playwright Extension 0.4.0; original license and notices retained.
 //#region src/relayConnection.ts
 /**
@@ -46,6 +46,9 @@ var RelayConnection = class {
 	_closingPromise;
 	_ownedTabId;
 	_initialUrl;
+	_lastUrl;
+	_captureTargets = new Set();
+	_explicitRecording = new Set();
 	// A quiet page may still be exporting or streaming. A lease is not idle-page
 	// authorization: never freeze it solely because no CDP command is in flight.
 	_commands = new Set();
@@ -81,7 +84,7 @@ var RelayConnection = class {
 	setOwnedTab(tabId,initialUrl) {
 		if (this._closed) throw new Error('Background connection is closed');
 		if (!Number.isInteger(tabId) || tabId < 0 || (this._ownedTabId !== undefined && this._ownedTabId !== tabId)) throw new Error('Background connection must retain its owned tab');
-		this._ownedTabId = tabId;this._initialUrl=initialUrl;
+		this._ownedTabId = tabId;this._initialUrl=initialUrl;this._lastUrl=initialUrl;
 		chrome.tabs.onActivated.addListener(this._onUserActivation);
 	}
 	attachTab(tab) {
@@ -139,7 +142,7 @@ var RelayConnection = class {
 				catch (error) { console.warn('[pi-background] close-detach-failed; allocator will recheck debugger occupancy', tabId, error.message); }
 				finally { this._notifyTabDetached(tabId); }
 			}));
-			this.onclose?.();
+			await this.onclose?.();
 		})();
 		return this._closingPromise;
 	}
@@ -149,6 +152,13 @@ var RelayConnection = class {
 	_onChromeEvent(fullMethod, args) {
 		const tabId = this._tabIdForEventArgs(fullMethod, args);
 		if (tabId === void 0 || !this._attachedTabs.has(tabId)) return;
+		if(fullMethod==='chrome.debugger.onEvent'){
+      if(args[1]==='Page.frameNavigated'&&!args[2]?.frame?.parentId)this._lastUrl=args[2]?.frame?.url;
+      const key=args[0]?.sessionId??'';
+      if(args[1]==='Page.screencastFrame'&&this._captureTargets.has(key)&&!this._explicitRecording.has(key)){
+        void chrome.debugger.sendCommand(args[0],'Page.screencastFrameAck',{sessionId:args[2].sessionId}).catch(()=>{});return;
+      }
+    }
 		this._sendMessage({
 			method: fullMethod,
 			params: args
@@ -185,6 +195,10 @@ var RelayConnection = class {
 			this._checkLastTabDetached();
 			return;
 		}
+    const targets=await chrome.debugger.getTargets();
+    if(tab.active||tab.pendingUrl||tab.url!==this._lastUrl||targets.some(t=>t.attached&&t.tabId===tabId)){
+      this._pendingReattach.delete(tabId);this._checkLastTabDetached();return;
+    }
 		if (this._reattachAborted(tabId)) return;
 		if (this._attachedTabs.has(tabId)) {
 			this._pendingReattach.delete(tabId);
@@ -243,7 +257,17 @@ var RelayConnection = class {
 			throw new Error("Single fixed-tab mode: creating or closing tabs is disabled");
 		}
 		const explicitHandoff = args[1] === 'Runtime.evaluate' ? args[2]?.expression : args[1] === 'Runtime.callFunctionOn' && args[2]?.returnByValue === true ? args[2]?.arguments?.[3]?.value : null;
-		if(message.method==='chrome.debugger.sendCommand'&&explicitHandoff==='/* pi-extension-build-v1 */ 0')return {result:{type:'string',value:JSON.stringify({version:chrome.runtime.getManifest().version,build:'thorium-cdp-20261203-1',tabId:this._ownedTabId,leaseOpen:!this._closed})}};
+		if(message.method==='chrome.debugger.sendCommand'&&explicitHandoff==='/* pi-extension-build-v1 */ 0'){
+      const bytes=new TextEncoder().encode(RelayConnection.toString()+createFixedTabPool.toString()+startBackgroundService.toString()+workerBridgeSource());
+      const codeSha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+      return {result:{type:'string',value:JSON.stringify({version:chrome.runtime.getManifest().version,build:'thorium-cdp-20261203-2',codeSha256,tabId:this._ownedTabId,leaseOpen:!this._closed})}};
+    }
+    if(message.method==='chrome.debugger.sendCommand'&&explicitHandoff==='/* pi-explicit-extension-reload-v1 */ 0'){
+      // Authenticated operator request, never an ordinary page expression. The
+      // installer reads a new connection/build afterwards; this is not its receipt.
+      setTimeout(()=>chrome.runtime.reload(),0);
+      return {result:{type:'string',value:'extension-reload-requested'}};
+    }
 		if (message.method === 'chrome.debugger.sendCommand' && typeof explicitHandoff === 'string' && explicitHandoff.trim() === '/* pi-explicit-handoff-v1 */ 0') {
 			// The stock Playwright focus commands are also sent by ordinary tools, so
 			// only the explicit handoff request can activate the current owned tab.
@@ -276,6 +300,11 @@ var RelayConnection = class {
 				if(current.active||current.pendingUrl||this._closed||!this._hasEverAttached&&this._initialUrl!==undefined&&current.url!==this._initialUrl)throw Error('Leased tab became active, navigating or closed before attach');
 			}
 			const result=await (capture ? this._captureWithoutFocus(args) : invokeChromeMethod(message.method,args));
+      if(message.method==='chrome.debugger.sendCommand'){
+        const key=args[0]?.sessionId??'';
+        if(args[1]==='Page.startScreencast')this._explicitRecording.add(key);
+        if(args[1]==='Page.stopScreencast')this._explicitRecording.delete(key);
+      }
 			if(attaching){
 				if(this._closed){await chrome.debugger.detach({tabId:this._ownedTabId});throw Error('Connection closed during attach');}
 				this._notifyTabAttached(this._ownedTabId);
@@ -290,14 +319,16 @@ var RelayConnection = class {
 		// An inactive Chromium tab may not produce a frame for captureScreenshot.
 		// A temporary low-resolution screencast wakes its compositor without
 		// activating a tab. Leave the screenshot's original dimensions intact.
-		const target=args[0];
+		const target=args[0],key=target.sessionId??'';
+    if(this._explicitRecording.has(key))return invokeChromeMethod('chrome.debugger.sendCommand',args);
+    this._captureTargets.add(key);
 		let timer;
 		const operation=(async()=>{
 			try {
 				await chrome.debugger.sendCommand(target,'Page.startScreencast',{format:'jpeg',quality:20,maxWidth:64,maxHeight:64});
 				if(this._closed)throw Error('Connection closed before screenshot');
 				return await invokeChromeMethod('chrome.debugger.sendCommand',args);
-			} finally { await chrome.debugger.sendCommand(target,'Page.stopScreencast').catch(()=>{}); }
+			} finally { await chrome.debugger.sendCommand(target,'Page.stopScreencast').catch(()=>{});this._captureTargets.delete(key); }
 		})();
 		try {
 			return await Promise.race([operation,new Promise((_,reject)=>{
@@ -481,10 +512,9 @@ var ConnectedTabGroup = class {
 	}
 	_onTabUpdated(tabId, changeInfo, tab) {
 		if (changeInfo.url === void 0) return;
-		if (this._connection.attachedTabs.has(tabId)) {
-			this._updateBadge(tabId, CONNECTED_BADGE);
-			this._addTabToGroup(tabId);
-		} else if (this._groupTabIds.has(tabId) && !isNonDebuggableUrl(changeInfo.url)) this._connection.attachTab(tab);
+    // Badge follows attach/detach only. URL updates neither repaint identical
+    // state nor bypass the checked reconnect path.
+    if(this._connection.attachedTabs.has(tabId))this._connection._lastUrl=changeInfo.url;
 	}
 	_onTabRemoved(tabId) {
 		this._groupTabIds.delete(tabId);
@@ -496,12 +526,12 @@ var ConnectedTabGroup = class {
 	_onTabDetached(tabId) {
 		this._updateBadge(tabId, { text: "" });
 	}
-	_onConnectionClose() {
+	async _onConnectionClose() {
 		chrome.tabs.onUpdated.removeListener(this._onTabUpdatedListener);
 		chrome.tabs.onRemoved.removeListener(this._onTabRemovedListener);
 		this._groupTabIds.clear();
 		// The fixed tab remains open and ungrouped across disconnects.
-		this.onclose?.();
+		await this.onclose?.();
 	}
 	async _updateBadge(tabId, { text, color, title }) {
 		try {
@@ -577,8 +607,10 @@ var PlaywrightExtension = class {
 
 	_fixedTabs = createFixedTabPool();
 	_backgroundRequests = new Map();
+	_startup = Promise.resolve();
 	constructor() {
 		chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
+    chrome.runtime.onStartup?.addListener(()=>{this._startup=this._fixedTabs.resetForBrowserStart();this._startup.catch(()=>console.error('[pi-background] browser-start identity reset failed'));});
 
 		startBackgroundService(invitation => this._connectBackground(invitation),async ({relayUrl})=>{
       const pending=this._backgroundRequests.get(relayUrl);if(!pending)return;
@@ -604,14 +636,15 @@ var PlaywrightExtension = class {
 		let connection;
 		try {
 
+      await this._startup;
 			const tab = await this._fixedTabs.acquire(id);
 			connection = await openRelayConnection(relayUrl);
 			// Keep live page work running even when this client sends no commands.
 			const group = new ConnectedTabGroup(connection, tab, clientName, {}, tabId => this._connectedTabIds().has(tabId));
-			group.onclose = () => {
+			group.onclose = async () => {
 				this._connections.delete(id);
 				this._backgroundRequests.delete(relayUrl);
-				this._fixedTabs.release(id);
+				await this._fixedTabs.release(id);
 			};
 			this._connections.set(id, group);
 			console.info('[pi-background] connected to leased tab without activation or grouping', tab.id);

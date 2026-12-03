@@ -144,7 +144,7 @@ export class ExtensionBrowserRuntime {
     try {
       const result=await this.request('tools/call',{name,arguments:adaptToolArguments(this.toolSchemas.get(name),args),...(this.browser.id==='thorium'?{_meta:{...meta,'pi/deadline':deadline}}:{})},timeoutMs);
       for(const item of result.content||[])if(item.type==='text')item.text=this.redact(item.text);
-      if(result.isError){const reason=(result.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');await this.log('extension-tool-failed',{tool:name,reason:'Tool returned an error; payload not retained'});throw new Error(reason);}
+      if(result.isError){const reason=(result.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');await this.log('extension-tool-failed',{tool:name,reason:'Tool returned an error; payload not retained'});throw Object.assign(new Error(reason),result._meta?.['pi/outcome']==='page-changed'?{code:'PI_BATCH_CHANGED'}:{});}
       return result;
     } catch(error) {
       // A live stdio process does not mean its CDP target is still usable. An RPC
@@ -199,7 +199,7 @@ export class ExtensionBrowserRuntime {
           }
           i+=values.length-1;if(stop)break;
         }else done.push({head,action:s.action,result:await this.execute(s,meta)});
-      } catch(error) { done.push({head,action:s.action,error:error.message}); stop=`第 ${i+1} 步失败，后续 ${steps.length-i-1} 步未执行`; break; }
+      } catch(error) { done.push({head,action:s.action,error:error.message,code:error.code}); stop=`第 ${i+1} 步失败，后续 ${steps.length-i-1} 步未执行`; break; }
       if(navigation||thorium){base=null;continue;}
       if(i===steps.length-1)break;
       let now;
@@ -222,9 +222,9 @@ export class ExtensionBrowserRuntime {
     let text=texts.join('\n\n');
     if(text.length>BATCH_MAX_CHARS){const file=path.join(this.outputDir,`batch-${Date.now()}.txt`);await fs.writeFile(file,text,'utf8');text=text.slice(0,BATCH_MAX_CHARS)+`\n[Truncated; full text: ${file}]`;}
     await this.log('extension-batch',{steps:steps.length,executed:done.length,stopped:stop||null});
-    const failures=done.filter(d=>d.error),completed=done.length-failures.length;
+    const skipped=done.filter(d=>d.code==='PI_BATCH_CHANGED'),failures=done.filter(d=>d.error&&d.code!=='PI_BATCH_CHANGED'),completed=done.filter(d=>!d.error).length;
     if(stop&&!text.endsWith(stop))text+=`\n[批量已停止] ${stop}`;
-    return {isError:failures.some(d=>!d.error.includes('PI_BATCH_CHANGED')),content:[{type:'text',text},...content],details:{action:'batch',steps:steps.length,attempted:done.length,executed:completed,failed:failures.length,notRun:steps.length-done.length,stopped:stop||null,outcome:failures.length?(failures.every(d=>d.error.includes('PI_BATCH_CHANGED'))?'page-changed':'error-or-unknown'):'completed',mode:this.status().mode}};
+    return {isError:failures.length>0,content:[{type:'text',text},...content],details:{action:'batch',steps:steps.length,attempted:done.length-skipped.length,executed:completed,failed:failures.length,notRun:steps.length-done.length+skipped.length,stopped:stop||null,outcome:failures.length?'error-or-unknown':skipped.length?'page-changed':'completed',mode:this.status().mode}};
   }
   async execute(p,stepMeta={}) {
     if(p.action==='batch')return this.executeSteps(p.steps);

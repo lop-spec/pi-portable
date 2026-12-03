@@ -1,6 +1,7 @@
 import {backgroundConfig} from './pi-background-config.mjs';
 import {createWorkerBridge} from './pi-background-worker.mjs';
 
+export function workerBridgeSource(){return createWorkerBridge.toString();}
 export function parseBackgroundInvitation(href) {
   const url = new URL(href);
   const relay = new URL(url.searchParams.get('mcpRelayUrl'));

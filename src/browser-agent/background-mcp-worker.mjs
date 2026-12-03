@@ -6,6 +6,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {patchBackgroundBootstrap,patchBackgroundFocusEmulation,patchBackgroundAutomaticSnapshots,patchCompletionWait,patchThoriumToolScope,completionSkipClass} from './background-mcp-patch.mjs';
 const scope=new AsyncLocalStorage();
 const thorium=process.env.PI_BACKGROUND_BROWSER==='thorium';
+globalThis.__piThoriumReadSafety=thorium;
 globalThis.__piSkipCompletionWait=()=>thorium&&scope.getStore()?.light===true;
 globalThis.__piSuppressSnapshot=()=>thorium&&scope.getStore()?.meta?.['pi/summary']===true;
 globalThis.__piActionSnapshot=()=>thorium&&scope.getStore()?.meta?.['pi/action-snapshot']===true;
@@ -28,7 +29,7 @@ globalThis.__piBeforeTool=async context=>{
   if(!page.__piBatchFrames){page.__piBatchFrames=new Map();for(const frame of page.frames())if(frame!==page.mainFrame())page.__piBatchFrames.set(frame,await frame.evaluateHandle(()=>document));}
   let same=false;
   try{same=page.url()===page.__piBatchHref&&await page.__piBatchDoc.evaluate(d=>d===document);}catch{}
-  if(!same)throw Error('PI_BATCH_CHANGED: document changed; next action not executed');
+  if(!same)throw Object.assign(Error('PI_BATCH_CHANGED: document changed; next action not executed'),{code:'PI_BATCH_CHANGED'});
 };
 globalThis.__piAfterTool=async(context,response)=>{
   if(!thorium)return;
@@ -45,6 +46,7 @@ globalThis.__piAfterTool=async(context,response)=>{
 import {backgroundConfig} from './vendor/playwright-extension/pi-background-config.mjs';
 const [bundle,outputDir]=process.argv.slice(2);
 const token=process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+globalThis.__piRedactOutput=text=>String(text).replaceAll(token||'__missing_token__','<redacted>');
 const log=message=>console.error('[pi-background] '+String(message).replaceAll(token||'__missing_token__','<redacted>'));
 let closing=false;
 const invitations=new Set();
