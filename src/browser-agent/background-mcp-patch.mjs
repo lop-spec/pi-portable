@@ -126,6 +126,11 @@ export function patchThoriumToolScope(source) {
         } finally {
           this.off(TabEvents.modalState, listener);
         }`);
+  // The browser tool accepts a zero-millisecond wait. Treat it as a supplied
+  // duration, but leave the official timer and snapshot paths unchanged.
+  const waitGuard='        if (!params2.text && !params2.textGone && !params2.time)\n          throw new Error("Either time, text or textGone must be provided");';
+  if(source.split(waitGuard).length!==2)throw Error('Unsupported Playwright wait validation layout');
+  source=source.replace(waitGuard,waitGuard.replace('!params2.time','params2.time === void 0'));
   const close='const onClose = () => backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);';
   if(!source.includes(close))throw Error('Unsupported Playwright close-disposal layout');
   return source.replace(close,'const onClose = () => globalThis.__piBackendClosed = backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);');
