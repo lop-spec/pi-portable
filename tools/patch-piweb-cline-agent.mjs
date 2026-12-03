@@ -10,13 +10,6 @@ export function integrateClineAgent({ set, change, prepend, template }) {
   set('lib/portable-agent-choice.ts', template('cline-agent/agent-choice.ts'));
   set('components/PortableAgentSwitch.tsx', template('cline-agent/PortableAgentSwitch.tsx'));
   set('components/DefaultAgentSetting.tsx', template('cline-agent/DefaultAgentSetting.tsx'));
-  set('components/FreehandWorkspace.tsx', template('cline-agent/FreehandWorkspace.tsx'));
-  const appShell = 'components/AppShell.tsx';
-  prepend(appShell, 'import { FreehandWorkspace } from "./FreehandWorkspace";\nimport { openDefaultFreehand } from "@/lib/portable-agent-choice";\n');
-  // The earlier project overlay gives New the unassigned/inbox semantics.
-  change(appShell, '  const handleNewSession = useCallback(async (sessionId: string, _cwd: string) => {', `  const handleNewSession = useCallback(async (sessionId: string, _cwd: string) => {
-    if (await openDefaultFreehand(null)) return;`);
-  change(appShell, '            <ChatWindow', '            <FreehandWorkspace />\n            <ChatWindow');
   const defaults = 'components/DefaultSessionSettings.tsx';
   prepend(defaults, 'import { DefaultAgentSetting } from "./DefaultAgentSetting";\n');
   change(defaults, '    <h3 className="settings-general-heading">会话默认</h3>', '    <h3 className="settings-general-heading">会话默认</h3>\n    <DefaultAgentSetting />');
@@ -43,5 +36,5 @@ export function integrateClineAgent({ set, change, prepend, template }) {
   change(sessionHook, '}, [isNew, newSessionCwd, toolPreset, newSessionDefaultThinkingLevel]);', '}, [isNew, newSessionCwd, newSessionDraftKey, toolPreset, newSessionDefaultThinkingLevel]);');
   const input = 'components/ChatInput.tsx';
   prepend(input, 'import { PortableAgentSwitch } from "./PortableAgentSwitch";\n');
-  change(input, '              <span className="pw-composer-vsep" aria-hidden="true" />\n              {!imageMode && (modelOptions.length > 0 || model || modelError) && onModelChange && (', '              <span className="pw-composer-vsep" aria-hidden="true" />\n              {!imageMode && !compact && <PortableAgentSwitch sessionKey={providedDraftKey} cwd={cwd} />}\n              {!imageMode && (modelOptions.length > 0 || model || modelError) && onModelChange && (');
+  change(input, '              <span className="pw-composer-vsep" aria-hidden="true" />\n              {!imageMode && (modelOptions.length > 0 || model || modelError) && onModelChange && (', '              <span className="pw-composer-vsep" aria-hidden="true" />\n              {!imageMode && !compact && <PortableAgentSwitch sessionKey={providedDraftKey} />}\n              {!imageMode && (modelOptions.length > 0 || model || modelError) && onModelChange && (');
 }

@@ -100,9 +100,7 @@ test('integration wires the agent into the session, the prompt and the composer'
   assert.equal(count(files.get('lib/agent-client.ts'), 'command.type === "prompt" ? { ...command, agent: await agentForPrompt(sessionId) } : command'), 1);
   assert.match(files.get('components/DefaultSessionSettings.tsx'), /<DefaultAgentSetting \/>/);
   assert.match(files.get('hooks/useAgentSession.ts'), /moveAgentChoice\(newSessionDraftKey, realId\);/);
-  assert.equal(count(files.get('components/ChatInput.tsx'), '<PortableAgentSwitch sessionKey={providedDraftKey} cwd={cwd} />'), 1);
-  assert.match(shell, /if \(await openDefaultFreehand\(null\)\) return;/, 'new chats use the native workbench when Freehand is default');
-  assert.equal(count(shell, '<FreehandWorkspace />'), 1);
+  assert.equal(count(files.get('components/ChatInput.tsx'), '<PortableAgentSwitch sessionKey={providedDraftKey} />'), 1);
   assert.equal(count(files.get('components/PortableAgentSwitch.tsx'), 'role="menuitemradio"'), 2);
   assert.match(files.get('components/PortableAgentSwitch.tsx'), /aria-haspopup="menu"/, 'the agent is chosen from a dropdown');
 });

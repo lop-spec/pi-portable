@@ -1,0 +1,88 @@
+"""Apply the desktop/Windows delta to the hash-pinned Microsoft wheel (not a replacement agent)."""
+import re
+import shutil
+import sys
+from pathlib import Path
+
+bundle = Path(__file__).resolve().parent
+package = Path(sys.argv[1]).resolve() / 'freehand'
+
+
+def replace(name, old, new, count=1):
+    file = package / name
+    text = file.read_text(encoding='utf-8')
+    if text.count(old) != count:
+        raise RuntimeError(f'Upstream Freehand anchor changed: {name}: {old!r}')
+    file.write_text(text.replace(old, new), encoding='utf-8', newline='\n')
+
+
+for source, target in {
+    'winproc.py': 'runtime/winproc.py', 'windows-lock.py': 'runtime/winlock.py',
+    'windows-terminal.py': 'windows_terminal.py', 'shared-models.py': 'runtime/shared_models.py',
+}.items():
+    shutil.copyfile(bundle / source, package / target)
+
+# Windows GUI launches: no detached console window for Git, MCP, Bash or helper processes.
+for name in ('cli', 'daemon', 'hooks', 'inputs', 'mcp', 'server', 'session', 'snapshots', 'terminals', 'runtime/agent',
+             'tui', 'ui', 'workbench'):
+    file = package / f'{name}.py'
+    text = file.read_text(encoding='utf-8')
+    anchor = '\nfrom __future__ import annotations\n' if name == 'tui' else '\nimport subprocess\n'
+    if text.count(anchor) != 1:
+        raise RuntimeError(f'Upstream subprocess import changed: {name}')
+    text = text.replace(anchor, anchor + 'from freehand.runtime import winproc\n')
+    text = re.sub(r'\bsubprocess\.(Popen|run|call|check_output)\(',
+                  lambda m: 'winproc.' + ('popen' if m[1] == 'Popen' else m[1]) + '(', text)
+    file.write_text(text, encoding='utf-8', newline='\n')
+
+for name, count in (('runtime/agent.py', 1), ('runtime/auth.py', 1), ('session.py', 2), ('control.py', 1),
+                    ('snapshots.py', 1), ('workbench.py', 1)):
+    file = package / name
+    text = file.read_text(encoding='utf-8')
+    text, found = re.subn(r'^( +)import fcntl$', r'\1if os.name == "nt":\n\1    from freehand.runtime import winlock as fcntl\n\1else:\n\1    import fcntl', text, flags=re.M)
+    if found != count or not re.search('^import os$', text, re.M):
+        raise RuntimeError(f'Upstream advisory lock changed: {name}')
+    file.write_text(text, encoding='utf-8', newline='\n')
+
+# Windows shares and cannot move a directory with its own locked file open. Keep
+# the upstream lock-check/release before the trash move, not a no-op lock.
+replace('runtime/agent.py', 'shutil.which("bash") or shutil.which("sh") or "bash"', 'winproc.bash()')
+replace('runtime/agent.py', 'os.killpg(proc.pid, signal.SIGKILL)', 'winproc.kill(proc)')
+replace('runtime/agent.py', 'os.killpg(p.pid, signal.SIGKILL)', 'winproc.kill(p)', 3)
+replace('inputs.py', '["bash", "-lc", command]', '[winproc.bash(), "-lc", command]')
+replace('inputs.py', 'os.killpg(proc.pid, signal.SIGTERM)', 'winproc.kill(proc, signal.SIGTERM)')
+replace('inputs.py', 'os.killpg(proc.pid, signal.SIGKILL)', 'winproc.kill(proc)')
+replace('terminals.py', 'class Terminal:', 'class UnixTerminal:')
+with (package / 'terminals.py').open('a', encoding='utf-8') as stream:
+    stream.write('\n\nif os.name == "nt":\n    from freehand.windows_terminal import WindowsTerminal as Terminal\nelse:\n    Terminal = UnixTerminal\n')
+
+cli = package / 'cli.py'
+text, found = re.subn(r'^    if sys\.platform == "win32" and not any\(a in .*?^        return 2\n', '', cli.read_text(encoding='utf-8'), count=1, flags=re.M | re.S)
+if found != 1 or 'Freehand does not run natively' in text:
+    raise RuntimeError('Upstream Windows guard changed')
+cli.write_text(text, encoding='utf-8', newline='\n')
+
+# Keep the Responses provider, request body, cancellation and stream parser.
+replace('runtime/providers.py', 'import urllib.request\n', 'import urllib.request\nfrom freehand.runtime import shared_models\n')
+replace('runtime/providers.py', '        if setting in (False, "off") or not getattr(agent, "steerable", False)',
+        '        if shared_models.managed(cfg.get("api_base")) or setting in (False, "off") or not getattr(agent, "steerable", False)')
+replace('runtime/providers.py', 'def _abortable_opener(tracker: _SocketTracker)', 'def _abortable_opener(tracker: _SocketTracker, direct: bool = False)')
+replace('runtime/providers.py', 'return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())',
+        'return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(), *([urllib.request.ProxyHandler({})] if direct else []))')
+replace('runtime/providers.py', '            with _abortable_opener(tracker).open(req, timeout=response_timeout(agent)) as resp:',
+        '            local = shared_models.request_for(req)\n            with _abortable_opener(tracker, direct=local is not req).open(local, timeout=response_timeout(agent)) as resp:')
+replace('runtime/auth.py', 'import urllib.request\n', 'import urllib.request\nfrom freehand.runtime import shared_models\n')
+replace('runtime/auth.py', 'with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:',
+        'with shared_models.open_model(urllib.request.Request(url, headers=headers), timeout) as resp:')
+replace('runtime/auth.py', 'm.get("id")} for m in data.get("data")', 'm.get("name") or m.get("id")} for m in data.get("data")')
+replace('session.py', '"context_window": (m.get("context_window")', '"input_modalities": m.get("input_modalities"),\n             "context_window": (m.get("context_window")')
+replace('ui.py', '    return [m["slug"] for m in auth.list_models(key, cfg["api_base"])] if can_list else []',
+        '    from freehand.runtime import shared_models\n    if shared_models.managed(cfg.get("api_base")):\n        return [m["slug"] for m in session.refresh_models(key, cfg["api_base"])]\n    return [m["slug"] for m in auth.list_models(key, cfg["api_base"])] if can_list else []')
+
+# Windows file opening and project reveal should go directly to Explorer; /tmp
+# and / no longer name a special Windows project or temp root.
+replace('workbench.py', '            run(cwd, ["/usr/bin/open", str(cwd)] if sys.platform == "darwin" else ["xdg-open", str(cwd)])',
+        '            if sys.platform == "win32":\n                os.startfile(cwd)\n            else:\n                run(cwd, ["/usr/bin/open", str(cwd)] if sys.platform == "darwin" else ["xdg-open", str(cwd)])')
+replace('snapshots.py', 'if workdir.resolve() in (home, Path("/")):', 'if workdir.resolve() in (home, Path(workdir.resolve().anchor)):')
+for name in ('server.py', 'control.py'):
+    replace(name, ', Path("/tmp").resolve()', '')

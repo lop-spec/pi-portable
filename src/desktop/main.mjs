@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, shell, Tray, nativeImage, screen } from 'electron';
+import { app, BrowserWindow, dialog, Menu, shell } from 'electron';
 import { desktopAssets } from './static-assets.mjs';
 import { publishGoalEndpoint } from './goal-execution.mjs';
 import { spawn } from 'node:child_process';
@@ -8,8 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopMutationOrigin, localFetch, waitForBackend } from './local-http.mjs';
 import { installDesktopLinks } from './links.mjs';
+import { createDesktopWindow } from './desktop-window.mjs';
 import { goalFetch, isGoalUrl } from './goal-transport.mjs';
-import { createFreehandView, FREEHAND_CONTROL } from './freehand-view.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const smoke = process.argv.includes('--desktop-smoke');
@@ -26,7 +26,6 @@ catch (error) {
   throw error;
 }
 const { data, packageRoot, node, accountHomes, egress = 10808 } = config;
-const freehand = config.freehand === true;
 for (const dir of [data, packageRoot, node, ...[accountHomes].filter(Boolean)]) if (!path.isAbsolute(dir) || !fs.existsSync(dir)) throw new Error('Pi Web 桌面版配置路径不存在');
 if (!Number.isInteger(egress) || egress < 1 || egress > 65535) throw new Error('代理配置无效');
 const origin = 'https://piweb.invalid';
@@ -36,18 +35,9 @@ const secret = randomBytes(32).toString('hex');
 const goalKey = randomBytes(32).toString('hex');
 const background = process.argv.includes('--desktop-background');
 let showRequested = !background;
-let worker, win, tray, unregisterGoalEndpoint, closing = false;
-const windowFile = path.join(appHome, 'window.json');
-let windowState = {};
-try { windowState = JSON.parse(fs.readFileSync(windowFile, 'utf8')) ?? {}; } catch (error) { if (error.code !== 'ENOENT') console.error('Window preferences unavailable:', error.message); }
-const showWindow = () => { showRequested = true; if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
-function rememberWindow() {
-  if (!win || win.isDestroyed() || smoke) return;
-  try {
-    const url = new URL(win.webContents.getURL() || origin);
-    fs.writeFileSync(windowFile, JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized(), route: url.origin === origin && url.pathname === '/' ? url.pathname + url.search : '/' }));
-  } catch (error) { audit('window preferences not saved: ' + error.message); }
-}
+let worker, win, window, unregisterGoalEndpoint, closing = false;
+const showWindow = () => { showRequested = true; window?.show(); };
+const rememberWindow = () => window?.remember();
 const audit = (entry) => fs.appendFileSync(path.join(appHome, 'desktop.log'), `${new Date().toISOString()} ${entry}\n`);
 async function startWorker() {
   const fd = fs.openSync(path.join(appHome, 'backend.log'), 'a');
@@ -78,7 +68,7 @@ async function startWorker() {
       }
     });
   });
-  worker.send({ data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome, freehand });
+  worker.send({ data, packageRoot, pipe, secret, goalKey, accountHomes, egress, appHome });
   return ready;
 }
 function shutdown() {
@@ -97,13 +87,10 @@ else {
     const ready = startWorker();
     void ready.catch(error => audit('backend unavailable: ' + error.message));
     const serveAsset = desktopAssets(packageRoot, path.join(root, 'src/piweb-archive-ui.js'));
-    const saved = windowState.bounds;
-    const bounds = saved && ['x','y','width','height'].every(key => Number.isFinite(saved[key])) && saved.width > 0 && saved.height > 0
-      && screen.getAllDisplays().some(({ workArea: a }) => saved.x < a.x+a.width && saved.y < a.y+a.height && saved.x+saved.width > a.x && saved.y+saved.height > a.y) ? saved : {};
-    Menu.setApplicationMenu(null); // remove the native File/Edit/View row, not the window title bar
-    win = new BrowserWindow({ title: 'Pi Web', width: 1160, height: 800, ...bounds, backgroundColor: '#17181c', show: false,
-      webPreferences: { partition: 'persist:piweb', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: false, ...(smoke ? { offscreen: true } : {}) } });
-    const freehandControl = freehand ? createFreehandView(win, origin) : null;
+    window = createDesktopWindow({ title: 'Pi Web', appHome, origin, partition: 'persist:piweb', smoke,
+      background: !showRequested, audit, icon: path.join(packageRoot, '.next/server/app/favicon.ico.body'),
+      isClosing: () => closing, onQuit: () => app.quit() });
+    win = window.win;
     const contents = win.webContents;
     const session = contents.session;
     // Discard only the obsolete PWA layer, never cookies, drafts or localStorage.
@@ -114,7 +101,6 @@ else {
     session.protocol.handle('https', async (request) => {
       if (isGoalUrl(request.url)) return goalFetch(request);
       if (!allowedUrl(request.url)) return new Response(null, { status: 403 });
-      if (freehandControl && new URL(request.url).pathname === FREEHAND_CONTROL) return freehandControl(request);
       const extraHeaders = { 'x-pi-desktop-key': secret };
       const mutationOrigin = desktopMutationOrigin(request, origin);
       if (mutationOrigin) extraHeaders.origin = mutationOrigin;
@@ -150,19 +136,7 @@ else {
       }
     };
     installDesktopLinks(contents, { origin, openExternal, openLocal, onError: reportLinkError });
-    win.once('ready-to-show', () => {
-      audit(`ui-ready ms=${Math.round(performance.now())}`);
-      if (!smoke && showRequested && !win.isDestroyed()) { if (windowState.maximized) win.maximize(); win.show(); }
-    });
-    if (!smoke) {
-      tray = new Tray(nativeImage.createFromPath(path.join(packageRoot, '.next/server/app/favicon.ico.body')));
-      tray.setToolTip('Pi Web');
-      tray.setContextMenu(Menu.buildFromTemplate([{ label: '打开会话', click: showWindow }, { label: '退出', click: () => app.quit() }]));
-      tray.on('click', showWindow);
-      win.on('close', event => { rememberWindow(); if (!closing) { event.preventDefault(); win.hide(); } });
-    }
-    const route = typeof windowState.route === 'string' && /^\/(?:\?|$)/u.test(windowState.route) ? windowState.route : '/';
-    await win.loadURL(origin + route);
+    await win.loadURL(origin + window.route);
     const pid = await ready;
     if (!smoke) {
       try { unregisterGoalEndpoint = publishGoalEndpoint(appHome, pipe, goalKey); }

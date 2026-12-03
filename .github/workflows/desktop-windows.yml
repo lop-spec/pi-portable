@@ -2,31 +2,28 @@ name: Pi Web Desktop Windows
 on:
   workflow_dispatch:
   push:
-    branches: [feat/piweb-portless-desktop, feat/piweb-desktop-opencode, feat/piweb-desktop-freehand]
+    branches: [feat/piweb-portless-desktop, feat/piweb-desktop-opencode, feat/freehand-desktop-windows]
 permissions:
   contents: read
 jobs:
-  freehand-wsl:
-    if: github.ref_name == 'feat/piweb-desktop-freehand'
-    runs-on: ubuntu-latest
+  freehand-native:
+    if: github.ref_name == 'feat/freehand-desktop-windows'
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify the official Freehand runtime and export its WSL filesystem
-        shell: bash
-        run: |
-          docker build -t piweb-freehand packaging/freehand
-          pod=$(docker create piweb-freehand)
-          trap 'docker rm "$pod" >/dev/null' EXIT
-          docker run --rm --network none --user freehand -v "$PWD/tests/freehand-linux-smoke.py:/tmp/smoke.py:ro" piweb-freehand /opt/freehand/bin/python /tmp/smoke.py
-          docker run --rm --network none --user freehand -v "$PWD/tests/freehand-model-relay-smoke.py:/tmp/relay-smoke.py:ro" piweb-freehand /opt/freehand/bin/python /tmp/relay-smoke.py
-          docker export "$pod" | gzip -1 > piweb-freehand-ubuntu-amd64.tar.gz
-          sha256sum piweb-freehand-ubuntu-amd64.tar.gz > piweb-freehand-ubuntu-amd64.tar.gz.sha256
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.5'
+          architecture: x64
+      - name: Port and exercise the official Freehand kernel on native Windows
+        shell: pwsh
+        run: ./packaging/freehand/stage-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: pi-web-freehand-wsl-x64
+          name: freehand-desktop-win-x64
           path: |
-            piweb-freehand-ubuntu-amd64.tar.gz
-            piweb-freehand-ubuntu-amd64.tar.gz.sha256
+            freehand-desktop-win-x64.zip
+            freehand-desktop-win-x64.zip.sha256
           compression-level: 0
   stage:
     runs-on: windows-latest
@@ -38,7 +35,7 @@ jobs:
       - name: Verify desktop transport and existing HTTP mode
         shell: pwsh
         run: |
-          node --test --test-timeout=15000 tests/deepai-quota.test.mjs tests/codex-stream-metrics.test.mjs tests/bridge-stream-backpressure.test.mjs tests/desktop-local-http.test.mjs tests/desktop-empty-response.test.mjs tests/desktop-startup.test.mjs tests/desktop-freehand.test.mjs tests/desktop-freehand-model.test.mjs tests/desktop-goal-execution.test.mjs tests/desktop-goal-transport.test.mjs tests/desktop-links.test.mjs tests/piweb-preview-links.mjs tests/piweb-ui-proxy.mjs tests/desktop-account-maintenance.test.mjs tests/account-auto-reset-contract.mjs tests/account-pool-contract.mjs tests/account-usage-contract.mjs tests/piweb-account-usage-contract.mjs
+          node --test --test-timeout=15000 tests/deepai-quota.test.mjs tests/codex-stream-metrics.test.mjs tests/bridge-stream-backpressure.test.mjs tests/desktop-local-http.test.mjs tests/desktop-empty-response.test.mjs tests/desktop-startup.test.mjs tests/desktop-freehand-model.test.mjs tests/desktop-goal-execution.test.mjs tests/desktop-goal-transport.test.mjs tests/desktop-links.test.mjs tests/piweb-preview-links.mjs tests/piweb-ui-proxy.mjs tests/desktop-account-maintenance.test.mjs tests/account-auto-reset-contract.mjs tests/account-pool-contract.mjs tests/account-usage-contract.mjs tests/piweb-account-usage-contract.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Transport contracts failed' }
           foreach ($script in Get-ChildItem src/desktop/*.mjs) {
             node --check $script.FullName
@@ -56,7 +53,7 @@ jobs:
           if (Test-Path $env:PI_GOAL_ELECTRON_LOG) { Get-Content $env:PI_GOAL_ELECTRON_LOG }
           if ($test.ExitCode -ne 0) { throw "Electron board integration failed: $($test.ExitCode)" }
       - name: Verify the pinned OpenCode executable
-        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/piweb-desktop-freehand"]'), github.ref_name)
+        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows"]'), github.ref_name)
         shell: pwsh
         run: |
           curl.exe -fSL --retry 2 -o opencode.zip 'https://github.com/anomalyco/opencode/releases/download/v2.4.2/opencode-windows-x64.zip'
@@ -66,14 +63,14 @@ jobs:
           node --experimental-strip-types --test tests/piweb-opencode-agent.mjs tests/desktop-opencode-long-turn.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'OpenCode native tooling contract failed' }
       - uses: actions/checkout@v4
-        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/piweb-desktop-freehand"]'), github.ref_name)
+        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows"]'), github.ref_name)
         with:
           repository: agegr/pi-web
           ref: 0876cf4eecdc345da3a58f4418d5af96e45b33e7
           path: upstream
           persist-credentials: false
       - name: Integrate and build the desktop Pi Web renderer
-        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/piweb-desktop-freehand"]'), github.ref_name)
+        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows"]'), github.ref_name)
         shell: pwsh
         run: |
           node --experimental-strip-types --test tests/piweb-cline-agent.mjs tests/piweb-model-switch.test.mjs
@@ -97,6 +94,7 @@ jobs:
         run: |
           $stage = New-Item -Type Directory desktop-dist
           Copy-Item -Recurse src,assets $stage.FullName
+          Remove-Item -LiteralPath (Join-Path $stage.FullName 'src/freehand-desktop') -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -Type Directory (Join-Path $stage.FullName 'tools') | Out-Null
           Copy-Item tools/backup.mjs (Join-Path $stage.FullName 'tools')
           New-Item -Type Directory (Join-Path $stage.FullName 'tests') | Out-Null

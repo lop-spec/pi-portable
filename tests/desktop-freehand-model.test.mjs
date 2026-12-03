@@ -1,16 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-import { forwardFreehandModel, modelRoute } from '../src/desktop/freehand-model.mjs';
-import { createFreehandModelRuntime } from '../src/desktop/freehand-pi-models.mjs';
-import { piContext } from '../src/desktop/freehand-responses.mjs';
-import { GOAL_KEY_HEADER, goalKeyMatches } from '../src/desktop/goal-execution.mjs';
+import { forwardFreehandModel } from '../src/freehand-desktop/model-http.mjs';
+import { createFreehandModelRuntime } from '../src/freehand-desktop/pi-models.mjs';
+import { piContext } from '../src/freehand-desktop/responses.mjs';
 
 const model = { id: 'shared/id', provider: 'fixture-api', api: 'responses', name: 'API model', contextWindow: 300000, input: ['text', 'image'] };
 const other = { ...model, provider: 'fixture-web', api: 'web', name: 'Web model' };
@@ -85,39 +78,4 @@ test('catalogue and inference use the same installed Pi SDK, including extension
   assert.deepEqual(image.messages[0].content[0], { type: 'image', mimeType: 'image/png', data: 'AA==' });
   assert.equal((await fetch(base + '/v1/models', { headers: { origin: 'https://piweb.invalid' } })).status, 403);
   assert.equal((await fetch(base + '/accounts')).status, 403);
-});
-
-test('Windows stdio and private pipe preserve early stream output and stop on guest disconnect', { skip: process.platform !== 'win32' }, async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'piweb-freehand-model-'));
-  const pipe = `\\\\.\\pipe\\piweb-desktop-${randomBytes(24).toString('hex')}`;
-  const key = randomBytes(32).toString('hex');
-  fs.mkdirSync(path.join(dir, 'goal-execution-private'));
-  fs.writeFileSync(path.join(dir, 'goal-execution-private/endpoint.json'), JSON.stringify({ version: 1, pipe, token: key }));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  let canceled;
-  const disconnected = new Promise(resolve => { canceled = resolve; });
-  const server = http.createServer(async (req, res) => {
-    assert.ok(goalKeyMatches(req.headers[GOAL_KEY_HEADER], key));
-    assert.ok(modelRoute(req.method, req.url));
-    assert.equal(req.headers.session_id, 'test-session');
-    const parts = [];
-    for await (const chunk of req) parts.push(chunk);
-    assert.equal(Buffer.concat(parts).toString(), body);
-    res.once('close', canceled);
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.write('data: first\n\n');
-  });
-  await new Promise(resolve => server.listen(pipe, resolve));
-  t.after(() => server.close());
-  const relay = fileURLToPath(new URL('../src/desktop/freehand-model.mjs', import.meta.url));
-  const child = spawn(process.execPath, [relay, dir, 'POST', '/v1/responses', String(Buffer.byteLength(body)), 'test-session'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
-  t.after(() => child.kill());
-  child.stdin.write(body);
-  let seen = '';
-  for await (const piece of child.stdout) {
-    seen += piece;
-    if (seen.includes('data: first')) { child.stdin.end(); await disconnected; break; }
-  }
-  assert.match(seen, /"status":200/u);
-  assert.match(seen, /data: first/u);
 });

@@ -64,15 +64,18 @@ for(const [encoding,zip] of [['gzip',gzipSync],['br',brotliCompressSync],['defla
 test('startup retains one window, preserves drafts and loads the SDK lazily',()=>{
  const main=fs.readFileSync(new URL('../src/desktop/main.mjs',import.meta.url),'utf8');
  const backend=fs.readFileSync(new URL('../src/desktop/backend.mjs',import.meta.url),'utf8');
- assert.ok(main.indexOf('new BrowserWindow')<main.indexOf('const pid = await ready'));
- let second,close,shown=0,hidden=0,saved=0,prevented=0;
- const context=vm.createContext({app:{on:(_name,fn)=>{second=fn;}},win:{on:(_name,fn)=>{close=fn;},hide:()=>hidden++},showWindow:()=>shown++,rememberWindow:()=>saved++,closing:false});
+ const shell=fs.readFileSync(new URL('../src/desktop/desktop-window.mjs',import.meta.url),'utf8');
+ const transport=fs.readFileSync(new URL('../src/desktop/pi-transport.mjs',import.meta.url),'utf8');
+ assert.match(main,/window = createDesktopWindow/);
+ assert.ok(main.indexOf('window = createDesktopWindow')<main.indexOf('const pid = await ready'));
+ let second,close,shown=0,hidden=0,saved=0,prevented=0,closing=false;
+ const context=vm.createContext({app:{on:(_name,fn)=>{second=fn;}},win:{on:(_name,fn)=>{close=fn;},hide:()=>hidden++},showWindow:()=>shown++,remember:()=>saved++,isClosing:()=>closing});
  vm.runInContext(main.split('\n').find(line=>line.includes("app.on('second-instance'")),context);
  second(null,['desktop']);assert.equal(shown,1);second(null,['--desktop-background']);assert.equal(shown,1);
- vm.runInContext(main.split('\n').find(line=>line.includes("win.on('close'")),context);
+ vm.runInContext(shell.split('\n').find(line=>line.includes("win.on('close'")),context);
  close({preventDefault:()=>prevented++});assert.equal(hidden,1);assert.equal(prevented,1);assert.equal(saved,1);
- context.closing=true;close({preventDefault:()=>prevented++});assert.equal(hidden,1);assert.equal(prevented,1);assert.equal(saved,2);
- assert.match(main,/label: '退出'/);
- assert.doesNotMatch(backend,/await import\(pathToFileURL\(path.join\(path.dirname\(agentPackage\)/);
- assert.match(backend,/settings-manager/);assert.doesNotMatch(main,/25000/);
+ closing=true;close({preventDefault:()=>prevented++});assert.equal(hidden,1);assert.equal(prevented,1);assert.equal(saved,2);
+ assert.match(shell,/label: '退出'/);
+ assert.doesNotMatch(backend+transport,/await import\(pathToFileURL\(path.join\(path.dirname\(agentPackage\)/);
+ assert.match(transport,/settings-manager/);assert.doesNotMatch(main,/25000/);
 });
