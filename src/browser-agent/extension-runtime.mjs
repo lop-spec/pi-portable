@@ -185,10 +185,10 @@ export class ExtensionBrowserRuntime {
         const meta=thorium?{'pi/batch':mark,'pi/navigation':!!navigation,'pi/summary':i<steps.length-1&&!BATCH_READS.has(s.action)}:{};
         // Known independent synchronous reads share one document execution and RPC.
         let end=i;
-        if(thorium)while(end<steps.length&&steps[end].action==='eval'&&isLightRead(steps[end].expression)&&steps[end].timeoutMs===s.timeoutMs)end++;
+        if(thorium&&!this.needsNavigation)while(end<steps.length&&steps[end].action==='eval'&&isLightRead(steps[end].expression)&&steps[end].timeoutMs===s.timeoutMs)end++;
         if(end-i>1){
           const expressions=steps.slice(i,end).map(x=>x.expression);
-          const code=NO_SETTLE_PREFIX+`return await page.__piBatchDoc.evaluate(() => { const values=[]; ${expressions.map((x,n)=>`try {values.push({value:(${x})});}catch(e){values.push({error:String(e)});return values;}`).join(' ')}return values; }); }`;
+          const code=NO_SETTLE_PREFIX+`return await page.__piBatchDoc.evaluate((_, expressions) => { const values=[]; for (const expression of expressions) { try { values.push({value:(0,eval)('('+expression+')')}); } catch(e) { values.push({error:String(e)}); break; } } return values; }, ${JSON.stringify(expressions)}); }`;
           const result=await this.call('browser_run_code',{code},s.timeoutMs??30000,{...meta,'pi/no-settle':true});
           const text=result.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');
           const values=JSON.parse(text.match(/### Result\s*\n([\s\S]*?)(?:\n### |$)/)?.[1]||'null');
@@ -238,7 +238,14 @@ export class ExtensionBrowserRuntime {
     let result;
     const call=(name,args={},extra={})=>this.call(name,args,timeout,{...meta,...extra});
     const run=(code,extra={})=>call('browser_run_code',{code:`async (page) => { ${code} }`},extra);
-    const read=(expression,light)=>call('browser_run_code',{code:`${light?NO_SETTLE_PREFIX:'async page => {\n'}return await (page.__piBatchDoc && ${!!stepMeta['pi/batch']} ? page.__piBatchDoc : page).evaluate(() => (${expression})); }`},light?{'pi/no-settle':true}:{});
+    // The expression is data for page JavaScript, never part of MCP worker code.
+    const read=(expression,light)=>{
+      const input=JSON.stringify('('+expression+'\n)');
+      const code=stepMeta['pi/batch']
+        ? `return await page.__piBatchDoc.evaluate((_, value) => (0,eval)(value), ${input});`
+        : `return await page.evaluate(value => (0,eval)(value), ${input});`;
+      return call('browser_run_code',{code:`${light?NO_SETTLE_PREFIX:'async page => {\n'}${code} }`},light?{'pi/no-settle':true}:{});
+    };
     const snap=()=>call('browser_snapshot');
     const targetAction=async body=>run(`const element=await ${this.locator(p)}.elementHandle(); if(!element)throw Error('Target not found'); try { if(page.__piBatchDoc && ${!!stepMeta['pi/batch']}){const frame=await element.ownerFrame();const doc=frame===page.mainFrame()?page.__piBatchDoc:page.__piBatchFrames?.get(frame);if(!doc||!await doc.evaluate((d,e)=>d===e.ownerDocument,element))throw Error('PI_BATCH_CHANGED: target belongs to a new document');} ${body} return {url:page.url(),title:await page.title()}; } finally { await element.dispose(); }`,{'pi/action-snapshot':true});
     if(p.url){const url=new URL(p.url);if(!['http:','https:'].includes(url.protocol)&&p.url!=='about:blank')throw new Error('Only http(s) and about:blank navigation is allowed');}
@@ -247,7 +254,7 @@ export class ExtensionBrowserRuntime {
         if(p.action==='goto'&&!p.url)throw new Error('url is required');
         result=p.url?await call('browser_navigate',{url:p.url}):await snap();break;
       case 'snapshot': result=await snap();break;
-      case 'text': {const expression=`({url:location.href,title:document.title,text:(document.body?.innerText||'').slice(0,${p.maxChars??60000})})`;result=thorium?await read(expression,true):await call('browser_evaluate',{function:`() => (${expression})`});break;}
+      case 'text': {const expression=`({url:location.href,title:document.title,text:(document.body?.innerText||'').slice(0,${Number(p.maxChars??60000)})})`;result=thorium?await read(expression,true):await call('browser_evaluate',{function:`() => (${expression})`});break;}
       case 'eval': if(!p.expression)throw new Error('expression is required'); result=thorium?await read(p.expression,isLightRead(p.expression)):await call('browser_evaluate',{function:`() => (${p.expression})`});break;
       case 'click': if(thorium)result=await targetAction('await element.click();');else if(p.ref)result=await call('browser_click',{ref:p.ref});else {await run(`await ${this.locator(p)}.click();`);result=await snap();}break;
       case 'type': if(p.value===undefined)throw new Error('value is required'); if(thorium)result=await targetAction(`await element.fill(${JSON.stringify(p.value)});${p.submit?"if(!await element.evaluate(e=>e.isConnected))throw Error('Input replaced after fill; not submitted'); await element.press('Enter');":''}`);else if(p.ref)result=await call('browser_type',{ref:p.ref,text:p.value,submit:p.submit??false});else {await run(`await ${this.locator(p)}.fill(${JSON.stringify(p.value)});${p.submit?`await ${this.locator(p)}.press('Enter');`:''}`);result=await snap();}break;

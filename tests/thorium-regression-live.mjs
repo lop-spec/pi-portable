@@ -15,7 +15,9 @@ try{
  const bad=await r.execute({action:'batch',steps:[{action:'eval',expression:'(()=>{throw Error("fixture")})()'},{action:'click',selector:'#write'}]});assert.equal(bad.isError,true);assert.equal(bad.details.executed,0);assert.equal(bad.details.notRun,1);checks.push('first-error-stops-batch');
  const shot=await r.execute({action:'screenshot'});assert(shot.content.some(c=>c.type==='image'));checks.push('inactive-screenshot');
  const oldPid=r.child?.pid;await assert.rejects(r.execute({action:'eval',expression:'new Promise(()=>{})',timeoutMs:300}),/timed out/);assert.equal(r.status().running,false);checks.push('timeout-worker-retired');
+ const blocked=await r.execute({action:'batch',steps:[{action:'eval',expression:'document.title'},{action:'eval',expression:'location.href'}]});assert.equal(blocked.isError,true);assert.equal(blocked.details.executed,0);assert.equal(r.status().running,false);checks.push('stale-batch-no-reconnect');
  await r.execute({action:'close_tab'});await r.execute({action:'goto',url});assert.notEqual(r.child?.pid,oldPid);checks.push('recover-after-timeout');
+ await assert.rejects(r.execute({action:'eval',expression:'document.title +'}),/SyntaxError|Unexpected token/);assert.equal(parse(await r.execute({action:'eval',expression:'document.title'})),'Thorium regression');checks.push('eval-syntax-error-page-only');
  const other=new ExtensionBrowserRuntime({dataRoot:r.dataRoot});try{await other.execute({action:'goto',url});const a=parse(await r.execute({action:'eval',expression:'document.title'}));assert.equal(a,'Thorium regression');checks.push('parallel-leases');}finally{await other.detach();}
  report.pass=true;
 }catch(error){report.error=error.stack;report.pass=false;}

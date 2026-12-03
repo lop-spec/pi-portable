@@ -262,12 +262,6 @@ var RelayConnection = class {
       const codeSha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
       return {result:{type:'string',value:JSON.stringify({version:chrome.runtime.getManifest().version,build:'thorium-cdp-20261203-2',codeSha256,tabId:this._ownedTabId,leaseOpen:!this._closed})}};
     }
-    if(message.method==='chrome.debugger.sendCommand'&&explicitHandoff==='/* pi-explicit-extension-reload-v1 */ 0'){
-      // Authenticated operator request, never an ordinary page expression. The
-      // installer reads a new connection/build afterwards; this is not its receipt.
-      setTimeout(()=>chrome.runtime.reload(),0);
-      return {result:{type:'string',value:'extension-reload-requested'}};
-    }
 		if (message.method === 'chrome.debugger.sendCommand' && typeof explicitHandoff === 'string' && explicitHandoff.trim() === '/* pi-explicit-handoff-v1 */ 0') {
 			// The stock Playwright focus commands are also sent by ordinary tools, so
 			// only the explicit handoff request can activate the current owned tab.
