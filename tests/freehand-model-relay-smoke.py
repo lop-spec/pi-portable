@@ -17,7 +17,7 @@ helper.write_text('''import json, sys, time
 _, _, method, route, count, _ = sys.argv
 if route == '/v1/models':
     print(json.dumps({'status': 200, 'contentType': 'application/json'}), flush=True)
-    print(json.dumps({'data': [{'id': 'fixture-model'}]}), flush=True)
+    print(json.dumps({'data': [{'id': 'fixture-model', 'context_window': 192000}]}), flush=True)
 else:
     assert json.loads(sys.stdin.buffer.read(int(count)))['instructions'] == 'unchanged'
     print(json.dumps({'status': 200, 'contentType': 'text/event-stream'}), flush=True)
@@ -31,11 +31,12 @@ subprocess.run([sys.executable, relay, 'configure'], input=json.dumps(settings),
 subprocess.run([sys.executable, relay, 'ensure'], check=True)
 profile = connections.overview()
 active = next(item for item in profile['items'] if item['id'] == profile['active'])
-assert active['name'] == 'Pi Web Codex' and active['config']['model'] == 'fixture-model' and active['credential']['ready']
+assert active['name'] == 'Pi Web Models' and active['config']['model'] == 'fixture-model' and active['credential']['ready']
 assert session.read_settings()['reasoning_effort'] == 'xhigh'
 base = active['config']['api_base']
 key = auth.Store().api_keys()[active['config']['api_key_env']]
 assert auth.list_models(key, base)[0]['slug'] == 'fixture-model'
+assert session.context_window('fixture-model') == 192000
 request = Request(base + '/responses', data=b'{"instructions":"unchanged"}', headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
 with urlopen(request, timeout=6) as res:
     assert res.headers['Content-Type'] == 'text/event-stream'

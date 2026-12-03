@@ -2,7 +2,7 @@
 
 Windows 桌面版的「Agent → Freehand」在原窗口打开 Freehand 工作台。「设置 → 通用 → 会话默认」选择 Freehand 后，从项目点「新建」会用 Freehand。已有 Pi、OpenCode 和 Cline 会话、模型与草稿不变；从顶部「返回 Pi Web」可以切回。
 
-Windows 版在独立的 `PiWebFreehand` WSL2 环境里运行微软的 `freehand-ai` 原包。工作台、Bash、模型切换、MCP、Git、终端、会话、上下文与撤销都由 Freehand 自己处理，Pi Web 不重写提示词、不代跑工具。项目从 Windows 路径映射到 WSL 挂载目录，仍操作原文件；Freehand 会话单独保存。安装时预设「Pi Web Codex」，沿用安装时 Pi Web 的默认模型和推理档位，不需要另登录。使用这条连接时要保持 Pi Web 桌面版在运行；浏览器和 WSL 都拿不到 Codex 登录凭据。仍可在 Freehand 的 Models 里切换到自己的连接。
+Windows 版在独立的 `PiWebFreehand` WSL2 环境里运行微软的 `freehand-ai` 原包。工作台、Bash、模型切换、MCP、Git、终端、会话、上下文与撤销都由 Freehand 自己处理，Pi Web 不重写提示词、不代跑工具。项目从 Windows 路径映射到 WSL 挂载目录，仍操作原文件；Freehand 会话单独保存。「Pi Web Models」是安装时的默认连接。Freehand 的模型菜单列出 Pi Web 已启用的模型，选中后由同一套 Pi 模型连接发送请求，包括扩展供应商；不用为模型逐个配置或重新登录。Pi Web 桌面版要保持运行，供应商登录凭据留在 Windows。仍可在 Freehand 的 Models 里使用它自己的其他连接。
 
 Freehand 不带命令沙箱。它以普通 Linux 用户运行，但命令仍能访问该用户有权访问的 WSL 和 Windows 文件。
 

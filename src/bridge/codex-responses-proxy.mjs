@@ -514,17 +514,6 @@ function requestAccountJson(identity, endpoint, body) {
 }
 
 const desktopBridge = process.env.PI_DESKTOP_INTERNAL_BRIDGE === '1';
-
-// A sibling runtime shares the existing desktop pool, including its pin,
-// cooldown, refresh and removal rules. Never fall back to a removed login.
-export async function freehandDesktopIdentity(primary) {
-  if (!desktopBridge) throw new Error('Desktop model connection required');
-  if (!accountPool) return primary();
-  const selected = await accountPool.pick();
-  if (!selected || selected.pinnedUnavailable) throw new Error('No current Codex account in the desktop pool');
-  return selected.useDownstream ? primary() : { token: selected.token, accountId: selected.accountId };
-}
-
 const accountUsageMonitor = accountPool ? createAccountUsageMonitor({
   ...(desktopBridge ? { live: true, refreshMs: 30_000, freshMs: 60_000 } : {}),
   members: () => accountPool.members(),

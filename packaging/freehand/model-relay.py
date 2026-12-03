@@ -13,13 +13,14 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from freehand import connections, session
+from freehand.runtime import auth
 
 BIND = ('127.0.0.1', 41794)
 BASE = f'http://{BIND[0]}:{BIND[1]}'
 PROFILE = Path.home() / '.local/share/piweb-freehand/model-relay.json'
 ROUTES = {('GET', '/v1/models'), ('POST', '/v1/responses')}
 KEY = 'PIWEB_FREEHAND_RELAY_KEY'
-NAME = 'Pi Web Codex'
+NAME = 'Pi Web Models'
 
 
 def read_profile():
@@ -50,6 +51,22 @@ def configure(data):
     with tempfile.NamedTemporaryFile('w', dir=PROFILE.parent, delete=False) as file:
         json.dump(data, file)
     os.replace(file.name, PROFILE)
+
+
+def remember_catalog(data):
+    # Keep upstream's own context meter working for namespaced Pi models. No
+    # provider credentials or provider configuration are returned by /models.
+    rows = json.loads(data).get('data', [])
+    with session._settings_lock():
+        cache = session.models_cache()
+        known = cache.setdefault('models', {})
+        for row in rows:
+            if not isinstance(row.get('id'), str):
+                continue
+            fields = {'display_name': row.get('name'), 'context_window': row.get('context_window'),
+                      'input_modalities': row.get('input_modalities')}
+            known[row['id']] = {**known.get(row['id'], {}), **{k: v for k, v in fields.items() if v is not None}}
+        session._atomic_write_json(auth.home() / 'models.json', cache)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -109,6 +126,12 @@ class Handler(BaseHTTPRequestHandler):
                 buffer += part
             metadata, data = buffer.split(b'\n', 1)
             meta = json.loads(metadata)
+            if self.path == '/v1/models' and meta['status'] == 200:
+                catalog = [data]
+                while more := chunk():
+                    catalog.append(more)
+                data = b''.join(catalog)
+                remember_catalog(data)
             self.send_response(meta['status'])
             self.send_header('Content-Type', meta.get('contentType') or 'application/json')
             if meta.get('retryAfter'):
@@ -126,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except (OSError, ValueError, KeyError, TypeError):
             if not started:
-                self.error_json(502, 'Open Pi Web Desktop to use its existing Codex connection.')
+                self.error_json(502, 'Open Pi Web Desktop to use its model connections.')
         finally:
             if proc:
                 # EOF tells the Windows peer to cancel an in-flight model request.
