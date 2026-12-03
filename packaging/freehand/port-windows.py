@@ -19,7 +19,7 @@ def replace(name, old, new, count=1):
 for source, target in {
     'winproc.py': 'runtime/winproc.py', 'windows-lock.py': 'runtime/winlock.py',
     'windows-terminal.py': 'windows_terminal.py', 'shared-models.py': 'runtime/shared_models.py',
-    'windows-mcp.py': 'windows_mcp.py',
+    'windows-mcp.py': 'windows_mcp.py', 'desktop-shared.py': 'desktop_shared.py',
 }.items():
     shutil.copyfile(bundle / source, package / target)
 
@@ -91,3 +91,42 @@ replace('workbench.py', '            run(cwd, ["/usr/bin/open", str(cwd)] if sys
 replace('snapshots.py', 'if workdir.resolve() in (home, Path("/")):', 'if workdir.resolve() in (home, Path(workdir.resolve().anchor)):')
 for name in ('server.py', 'control.py'):
     replace(name, ', Path("/tmp").resolve()', '')
+
+# Desktop only: resolve live shared assets at the start of each user turn,
+# including in resumed sessions. Don't copy rules into the transcript or prompt.md.
+replace('session.py', '    dirs = [auth.home() / "skills"]',
+        '    from freehand import desktop_shared\n    dirs = [*desktop_shared.skill_roots(), auth.home() / "skills"]')
+replace('session.py', '            dirs += [base / ".agents" / "skills", base / ".freehand" / "skills"]',
+        '            dirs += [base / ".claude" / "skills", base / ".pi" / "skills", base / ".agents" / "skills", base / ".freehand" / "skills"]')
+replace('session.py', '    listed = skills(cwd, project)\n',
+        '    from freehand import desktop_shared\n    listed = [] if desktop_shared.sources() else skills(cwd, project)\n')
+replace('runtime/agent.py', '        self.prompt: str = ""\n',
+        '        self.prompt: str = ""\n        self._desktop_turn = None\n')
+replace('runtime/agent.py', '            status, summary = self.run_turn(interactive=True)\n',
+        '            from freehand import desktop_shared\n            with desktop_shared.interactive_turn(self, text):\n                status, summary = self.run_turn(interactive=True)\n')
+replace('runtime/agent.py', '        self._last_transport = "http"\n        try:\n            out = self.provider.send',
+        '        self._last_transport = "http"\n        if self._desktop_turn:\n            self._desktop_turn.reset()\n        try:\n            out = self.provider.send')
+replace('runtime/agent.py', '        if self.stream_listener:\n            self.stream_listener(kind, data)\n',
+        '        if self._desktop_turn:\n'
+        '            if kind == "response.output_text.delta":\n'
+        '                text = self._desktop_turn.visible_delta(str(data.get("delta") or ""))\n'
+        '                if not text:\n'
+        '                    return\n'
+        '                data = {**data, "delta": text}\n'
+        '            elif kind in ("response.output_item.done", "response.completed"):\n'
+        '                tail = self._desktop_turn.tail()\n'
+        '                if tail:\n'
+        '                    event = "response.output_text.delta"\n'
+        '                    if self.stream_listener:\n'
+        '                        self.stream_listener(event, {"delta": tail})\n'
+        '                    self.observe("stream", event=event, data={"delta": tail})\n'
+        '        if self.stream_listener:\n'
+        '            self.stream_listener(kind, data)\n')
+replace('runtime/agent.py', '            new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))\n',
+        '            new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))\n'
+        '            draft = ""\n'
+        '            if self._desktop_turn:\n'
+        '                reply, draft = self._desktop_turn.clean(reply, new_items)\n')
+replace('runtime/agent.py', '                return ("replied" if interactive else "done"), reply',
+        '                if self._desktop_turn:\n                    self._desktop_turn.commit(self, draft)\n'
+        '                return ("replied" if interactive else "done"), reply')

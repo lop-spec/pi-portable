@@ -1,0 +1,93 @@
+"""Exercise the native Freehand kernel with a disposable Pi profile and model."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from freehand import desktop_shared, session
+from freehand.runtime.agent import Agent
+
+
+class LocalModel(BaseHTTPRequestHandler):
+    requests = []
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.requests.append(body)
+        reply = 'Visible Freehand answer.\n<!-- pi-memory-v1 {"slug":"shared-fixture","type":"project","body":"fixture"} -->'
+        chunks = [reply[:30], reply[30:39], reply[39:60], reply[60:]]
+        data = []
+        for i, part in enumerate(chunks):
+            body = {'id': 'fixture', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'fixture', 'choices': [
+                {'index': 0, 'delta': {'role': 'assistant', 'content': part}, 'finish_reason': 'stop' if i == len(chunks)-1 else None}]}
+            data.append('data: ' + json.dumps(body) + '\n\n')
+        response = (''.join(data) + 'data: [DONE]\n\n').encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Length', str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+
+with tempfile.TemporaryDirectory(prefix='freehand-shared-') as tmp, ThreadingHTTPServer(('127.0.0.1', 0), LocalModel) as model:
+    root = Path(tmp)
+    fh, pi, work = [root / p for p in ('freehand', 'pi', 'untrusted-project')]
+    agent = pi / 'data/.pi/agent'
+    ext = agent / 'extensions'
+    skill = agent / 'skills/shared-rule-check'
+    for dir in (fh, pi, work, ext, skill):
+        dir.mkdir(parents=True, exist_ok=True)
+    os.environ.update(FREEHAND_HOME=str(fh), FREEHAND_PI_WEB_PROFILE=str(pi),
+                      FREEHAND_PI_MODEL_WORKER=str(Path(sys.argv[1]).resolve().with_name('model-worker.mjs')))
+    node = Path(shutil.which('node.exe')).resolve()
+    rules = agent / 'AGENTS.md'
+    rules.write_text('SHARED_POLICY_A\n', encoding='utf-8')
+    (work / 'AGENTS.md').write_text('UNTRUSTED_LOCAL_POLICY\n', encoding='utf-8')
+    (skill / 'SKILL.md').write_text('---\nname: shared-rule-check\ndescription: Native skills are live.\n---\n', encoding='utf-8')
+    (pi / 'desktop.json').write_text(json.dumps({'data': str(pi / 'data'), 'node': str(node)}), encoding='utf-8')
+    (ext / 'lop-memory-inject.ts').write_text('''import fs from 'node:fs';
+export async function commitSharedMemory({ final, agentDir }) {
+  fs.writeFileSync(agentDir + '/writer-called.json', final);
+  return { result: 'body', write: 'topic' };
+}
+''', encoding='utf-8')
+    session.write_settings({'provider': 'openai-chat', 'auth': 'none', 'model': 'fixture', 'session_titles':'off',
+                            'api_base': f'http://127.0.0.1:{model.server_port}/v1', 'progress_updates': False})
+    test = session.create(work, interactive=True)
+    a = Agent(test)
+    a.start()
+    original = a.prompt
+    stream = []
+    a.stream_listener = lambda event, data: stream.append(data.get('delta', '')) if event == 'response.output_text.delta' else None
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    try:
+        a.submit('【测试任务】Test shared profile loading.')
+        assert a.prompt == original
+        assert ''.join(stream) == 'Visible Freehand answer.'
+        assert 'pi-memory-v1' not in a.h.joinpath('transcript.json').read_text(encoding='utf-8')
+        first = str(LocalModel.requests[-1]['messages'][0])
+        assert 'SHARED_POLICY_A' in first and 'shared-rule-check' in first and 'UNTRUSTED_LOCAL_POLICY' not in first
+        assert not (agent / 'writer-called.json').exists()
+        # Resuming the same test session must keep it excluded and see edits.
+        a.h.joinpath('messages.json').write_text('[{"text":"\\u3010\\u6d4b\\u8bd5\\u4efb\\u52a1\\u3011 fixture"}]', encoding='utf-8')
+        rules.write_text('SHARED_POLICY_B\n', encoding='utf-8')
+        a.submit('Check the updated prompt for this isolated turn.')
+        second = str(LocalModel.requests[-1]['messages'][0])
+        assert 'SHARED_POLICY_B' in second and 'SHARED_POLICY_A' not in second
+        assert not (agent / 'writer-called.json').exists()
+        # A simulated normal final answer uses the same internal writer path;
+        # never create a live model session that writes a test memory topic.
+        normal = desktop_shared.Turn(desktop_shared.sources(), 'fixture', 'fixture')
+        normal.commit(a, '<!-- pi-memory-v1 {"slug":"shared-fixture","type":"project","body":"fixture"} -->')
+        assert json.loads((agent/'writer-called.json').read_text(encoding='utf-8').split('pi-memory-v1 ', 1)[1].split(' -->',1)[0])['slug'] == 'shared-fixture'
+        assert 'shared_memory' in a.h.joinpath('log/journal.jsonl').read_text(encoding='utf-8')
+    finally:
+        model.shutdown()
+print('PASS live rules and skills, reload in the same session, trust boundary, screened memory and native writer dispatch')
