@@ -118,6 +118,31 @@ with tempfile.TemporaryDirectory(prefix='freehand-win-') as tmp, ThreadingHTTPSe
         assert process.wait(5) != 0
         saved = (home / 'sessions' / sid / '.state' / 'meta.json').read_bytes()
         assert saved
+        fixture = Path(tmp) / 'mcp-fixture.py'
+        fixture.write_text('''import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    result = {'tools': [{'name': 'windows_fixture'}]} if req['method'] == 'tools/list' else {}
+    if req['method'] == 'tools/call':
+        result = {'content': [{'type': 'text', 'text': str(os.getpid())}]}
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+''', encoding='utf-8')
+        spec = {'command': sys.executable, 'args': [str(fixture)], 'persistent': True}
+        session.save_setting('mcp_servers', {'fixture': spec})
+        with mcp.open_client('fixture', {**spec, 'persistent': False}, timeout=10) as once:
+            assert once.tools() == [{'name': 'windows_fixture'}]
+        with mcp.open_client('fixture', spec, timeout=10) as first:
+            pid = first.call('windows_fixture', {})
+        with mcp.open_client('fixture', spec, timeout=10) as again:
+            try:
+                assert again.tools() == [{'name': 'windows_fixture'}]
+                assert again.call('windows_fixture', {}) == pid
+            finally:
+                again.request({'op': 'stop'})
+                until(lambda: not again.file.exists(), 'persistent MCP fixture did not exit')
+        print('PASS one-shot and persistent MCP on Windows', flush=True)
     finally:
         try:
             until(lambda: not call('/api/ping')['busy'], 'test daemon was still busy')

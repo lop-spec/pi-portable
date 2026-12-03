@@ -19,6 +19,7 @@ def replace(name, old, new, count=1):
 for source, target in {
     'winproc.py': 'runtime/winproc.py', 'windows-lock.py': 'runtime/winlock.py',
     'windows-terminal.py': 'windows_terminal.py', 'shared-models.py': 'runtime/shared_models.py',
+    'windows-mcp.py': 'windows_mcp.py',
 }.items():
     shutil.copyfile(bundle / source, package / target)
 
@@ -52,6 +53,10 @@ replace('runtime/agent.py', 'os.killpg(p.pid, signal.SIGKILL)', 'winproc.kill(p)
 replace('inputs.py', '["bash", "-lc", command]', '[winproc.bash(), "-lc", command]')
 replace('inputs.py', 'os.killpg(proc.pid, signal.SIGTERM)', 'winproc.kill(proc, signal.SIGTERM)')
 replace('inputs.py', 'os.killpg(proc.pid, signal.SIGKILL)', 'winproc.kill(proc)')
+replace('mcp.py', '    if not hasattr(socket, "AF_UNIX"):',
+        '    if os.name == "nt":\n        from freehand.windows_mcp import serve_daemon as serve_pipe\n        return serve_pipe(name, spec, idle_s)\n    if not hasattr(socket, "AF_UNIX"):')
+replace('mcp.py', '    if spec.get("persistent") and not spec.get("url") and hasattr(socket, "AF_UNIX"):',
+        '    if spec.get("persistent") and not spec.get("url") and os.name == "nt":\n        from freehand.windows_mcp import PersistentClient as PipeClient\n        return PipeClient(name, spec, timeout=timeout)\n    if spec.get("persistent") and not spec.get("url") and hasattr(socket, "AF_UNIX"):')
 replace('terminals.py', 'class Terminal:', 'class UnixTerminal:')
 with (package / 'terminals.py').open('a', encoding='utf-8') as stream:
     stream.write('\n\nif os.name == "nt":\n    from freehand.windows_terminal import WindowsTerminal as Terminal\nelse:\n    Terminal = UnixTerminal\n')

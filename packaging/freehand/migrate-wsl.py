@@ -8,6 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from freehand.runtime import winproc
 from freehand.runtime.shared_models import migrate_connection
 
 p = argparse.ArgumentParser()
@@ -70,6 +71,10 @@ def replace_snapshot_repo(repo):
     if not target.drive:
         return
     wd.write_text(str(target), encoding='utf-8')
+    cfg = repo / 'config'
+    if cfg.is_file():
+        winproc.run(['git', 'config', '--file', str(cfg), 'core.worktree', target.as_posix()],
+                    capture_output=True, check=True)
     alt = repo / 'objects' / 'info' / 'alternates'
     if alt.is_file():
         paths = [path_to_windows(text) for text in alt.read_text(encoding='utf-8').splitlines() if text]
@@ -77,7 +82,50 @@ def replace_snapshot_repo(repo):
     if repo.parent.name == 'snapshots':
         absolute = target.resolve()
         key = hashlib.sha256(str(absolute).encode('utf-8')).hexdigest()[:16]
-        repo.rename(repo.with_name(f'{absolute.name or "root"}-{key}'))
+        name = repo.with_name(f'{absolute.name or "root"}-{key}')
+        repo.rename(name)
+        return name, target
+    return repo, target
+
+
+def repair_snapshot_head(repo):
+    # Only the imported copy is repaired. A crash can flush a ref but leave its
+    # latest loose objects empty. Recover the most recent complete Git commit.
+    run = lambda *a: winproc.run(['git', f'--git-dir={repo}', f'--work-tree={repo}', *a],
+                                 capture_output=True, encoding='utf-8', errors='replace')
+    def usable(oid):
+        if not re.fullmatch('[a-f0-9]{40}', oid or ''):
+            return False
+        walk = run('rev-list', '--objects', '--missing=print', oid)
+        return not walk.returncode and not any(line.startswith('?') for line in walk.stdout.splitlines())
+    pending = [obj for obj in (repo / 'objects').glob('[0-9a-f][0-9a-f]/*')
+               if obj.is_file() and len(obj.name) == 38 and obj.stat().st_size == 0]
+    head = run('rev-parse', 'HEAD').stdout.strip()
+    if not pending and usable(head):
+        return usable, False
+    log = repo / 'logs/HEAD'
+    ids = [oid for row in (log.read_text(encoding='utf-8', errors='replace').split('\n') if log.is_file() else [])
+           for oid in row.split(' ', 2)[:2]]
+    recovered = next((oid for oid in [head, *reversed(ids)] if usable(oid)), None)
+    for obj in pending:
+        obj.chmod(0o600)  # Git makes its loose objects read-only.
+        obj.unlink()
+    ref = run('symbolic-ref', 'HEAD').stdout.strip()
+    if not ref.startswith('refs/heads/'):
+        raise RuntimeError('Cannot recover this detached snapshot store')
+    branch = repo / Path(ref)
+    if recovered:
+        branch.parent.mkdir(parents=True, exist_ok=True)
+        branch.write_text(recovered + '\n', encoding='ascii')
+    else:
+        branch.unlink(missing_ok=True)
+    (repo / 'index').unlink(missing_ok=True)
+    if (repo / 'logs').is_dir():
+        shutil.rmtree(repo / 'logs')
+    checked = run('fsck', '--full', '--no-reflogs')
+    if checked.returncode:
+        raise RuntimeError('Imported Git snapshot store has corruption beyond a recoverable head')
+    return usable, True
 
 
 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -93,6 +141,10 @@ with tempfile.TemporaryDirectory(prefix='.freehand-import-', dir=destination.par
             change(output / name)
     copies = []
     zero_padding = 0
+    repaired = 0
+    retired = 0
+    stores = {}
+    indices = []
     for group in ('sessions', 'trash'):
         root = output / group
         for folder in list(root.iterdir()) if root.is_dir() else []:
@@ -123,13 +175,35 @@ with tempfile.TemporaryDirectory(prefix='.freehand-import-', dir=destination.par
                     data = settings_paths(row)
                     lines.append(json.dumps(data, ensure_ascii=False) if row != data else line)
                 journal.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-            replace_snapshot_repo(folder / 'snapshots.git')
+            own = replace_snapshot_repo(folder / 'snapshots.git')
+            if own:
+                verifier, changed = repair_snapshot_head(own[0])
+                repaired += int(changed)
+                stores[folder] = verifier
+            index = folder / 'snapshots.json'
+            if index.is_file():
+                indices.append((folder, index))
             copies.append((group, bool(transcript.is_file())))
     if (output / 'snapshots').is_dir():
         for repo in list((output / 'snapshots').iterdir()):
-            replace_snapshot_repo(repo)
+            prepared = replace_snapshot_repo(repo)
+            if prepared:
+                moved, workdir = prepared
+                verifier, changed = repair_snapshot_head(moved)
+                repaired += int(changed)
+                stores[workdir.resolve()] = verifier
+    for folder, index in indices:
+        workdir = Path(read(folder / 'config.json')['workdir']).resolve()
+        verifier = stores.get(folder) or stores.get(workdir)
+        if verifier:
+            entries = read(index)
+            kept = [e for e in entries if verifier(e.get('commit')) and (not e.get('end') or verifier(e['end']))]
+            if kept != entries:
+                write(index, kept)
+                retired += len(entries) - len(kept)
     os.replace(output, destination)
 print(json.dumps({'sessions': sum(kind == 'sessions' for kind, _ in copies),
                   'trashed': sum(kind == 'trash' for kind, _ in copies),
                   'transcripts': sum(flag for _, flag in copies), 'journalZeroPaddingRemoved': zero_padding,
+                  'repairedSnapshotStores': repaired, 'unrecoverableCheckpoints': retired,
                   'copiedProviderCredentials': False}))

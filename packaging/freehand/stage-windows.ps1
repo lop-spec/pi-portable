@@ -28,6 +28,8 @@ if($LASTEXITCODE -ne 0){throw 'Freehand dependency install failed'}
 & $hostPython (Join-Path $PSScriptRoot 'port-windows.py') $site
 if($LASTEXITCODE -ne 0){throw 'Freehand port could not be applied'}
 Copy-Item -LiteralPath @((Join-Path $PSScriptRoot 'desktop-start.py'),(Join-Path $PSScriptRoot 'migrate-wsl.py')) -Destination $runtime
+New-Item -ItemType Directory (Join-Path $runtime 'bin') | Out-Null
+[IO.File]::WriteAllText((Join-Path $runtime 'bin/freehand'), [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'freehand')).Replace("`r`n","`n"), [Text.UTF8Encoding]::new($false))
 Copy-Item -Recurse -LiteralPath (Join-Path $repo 'src') -Destination $dist
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $dist
 Copy-Item -LiteralPath (Join-Path $repo 'docs/freehand-agent.md') -Destination $dist
