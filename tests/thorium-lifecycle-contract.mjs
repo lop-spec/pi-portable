@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import {ExtensionBrowserRuntime} from '../src/browser-agent/extension-runtime.mjs';
@@ -42,4 +43,12 @@ const ok=()=>({completed:true,errors:[],single:Array.from({length:60},()=>({ok:t
 for(const alter of [r=>r.errors.push({message:'failed'}),r=>r.single[0].ok=false,r=>r.batches[0].ok=false,r=>r.batchOperationResults[0].ok=false,r=>r.race[0].state.writes=1,r=>r.race.pop(),r=>r.detach.forced=true,r=>r.completed=false]){const r=ok(),p={argv:[],exitCode:0};alter(r);assert.equal(validate(r,p),false);assert.equal(p.exitCode,1);}
 assert(validate(ok(),{argv:[]}));checks.push('evidence-fails-on-errors-wrong-values-partial-counts-and-forced-exit');
 const readback=await fs.readFile(new URL('thorium-final-readback.mjs',import.meta.url),'utf8');const exitLine=readback.split('\n').find(x=>x.startsWith('if(result.error'));assert(exitLine);const end=new Function('result','process',exitLine);const p={exitCode:0};end({matchesLive:false,detach:{exited:true}},p);assert.equal(p.exitCode,1);checks.push('readback-mismatch-is-nonzero');
+const modalMethod=patched.slice(patched.indexOf('      async _raceAgainstModalStates(action) {'),patched.indexOf('      async waitForCompletion(callback) {'));
+class ManualPromise extends Promise { constructor(){let yes,no;super((resolve,reject)=>{yes=resolve;no=reject;});this.resolve=yes;this.reject=no;}static get [Symbol.species](){return Promise;} }
+const modalObject=new Function('ManualPromise','TabEvents','return ({'+modalMethod+'});')(ManualPromise,{modalState:'modalState'});
+const emitter=new EventEmitter();emitter.modalStates=()=>[];
+for(let i=0;i<24;i++)await assert.rejects(modalObject._raceAgainstModalStates.call(emitter,async()=>{throw Error('fixture');}),/fixture/);
+assert.equal(emitter.listenerCount('modalState'),0);
+assert.deepEqual(await modalObject._raceAgainstModalStates.call(emitter,async()=>{}),[]);assert.equal(emitter.listenerCount('modalState'),0);
+const modalFirst=modalObject._raceAgainstModalStates.call(emitter,()=>new Promise(()=>{}));emitter.emit('modalState',{type:'dialog'});assert.deepEqual(await modalFirst,[{type:'dialog'}]);assert.equal(emitter.listenerCount('modalState'),0);checks.push('modal-race-listener-removed-on-error-success-or-dialog');
 const report={pass:true,checks,abortBefore:old,abortAfter:now};await fs.writeFile(new URL('thorium-lifecycle-contract.json',import.meta.url),JSON.stringify(report,null,2));console.log(JSON.stringify(report));

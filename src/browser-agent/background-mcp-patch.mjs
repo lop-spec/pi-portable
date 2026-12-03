@@ -111,6 +111,21 @@ export function patchThoriumToolScope(source) {
   const finish='          context.setRunningTool(void 0);';
   if(source.indexOf(finish)<0||source.indexOf(finish)!==source.lastIndexOf(finish))throw Error('Unsupported Playwright tool-finalization layout');
   source=source.replace(finish,'          await globalThis.__piFinishTool?.(context, responseObject);\n'+finish);
+  // Both rejected actions and modal-first completion must remove the listener.
+  // Otherwise every failed evaluation keeps a pending promise until a dialog opens.
+  const modalRace=`        return await Promise.race([
+          action().then(() => {
+            this.off(TabEvents.modalState, listener);
+            return [];
+          }),
+          promise
+        ]);`;
+  if(source.indexOf(modalRace)<0||source.indexOf(modalRace)!==source.lastIndexOf(modalRace))throw Error('Unsupported Playwright modal-race layout');
+  source=source.replace(modalRace,`        try {
+          return await Promise.race([action().then(() => []), promise]);
+        } finally {
+          this.off(TabEvents.modalState, listener);
+        }`);
   const close='const onClose = () => backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);';
   if(!source.includes(close))throw Error('Unsupported Playwright close-disposal layout');
   return source.replace(close,'const onClose = () => globalThis.__piBackendClosed = backendPromise?.then((b) => b.dispose?.()).catch(serverDebug);');
