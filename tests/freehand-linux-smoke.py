@@ -1,6 +1,9 @@
 """Exercise the published wheel without a model account or external network."""
+import base64
 import json
 import os
+import runpy
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -9,6 +12,15 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
+
+opener = shutil.which('xdg-open')
+assert opener == '/usr/local/bin/xdg-open'
+windows = runpy.run_path(opener)
+chosen_path = "C:\\Notes\\中文 & 'mark'.md"
+args = windows['open_arguments'](chosen_path)
+command = base64.b64decode(args[-1]).decode('utf-16le')
+assert chosen_path not in command and base64.b64encode(chosen_path.encode()).decode() in command
+assert windows['windows_target']('https://example.com') == 'https://example.com'
 
 class LocalChat(BaseHTTPRequestHandler):
     def do_POST(self):

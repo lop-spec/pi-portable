@@ -18,4 +18,5 @@ RUN python3 -m venv /opt/freehand \
     && ln -s /opt/freehand/bin/freehand /home/freehand/.local/bin/freehand \
     && /opt/freehand/bin/freehand --version
 COPY model-relay.py /opt/piweb-freehand/model-relay.py
+COPY --chmod=0755 wsl-open.py /usr/local/bin/xdg-open
 ENV PYTHONUNBUFFERED=1

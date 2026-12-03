@@ -12,7 +12,7 @@ const topBar = 42;
 // It uses the official web workbench + daemon. Nothing serialises its turns
 // into Pi messages or converts its tool calls into Pi tools.
 export function createFreehandView(win, piOrigin, { start = startFreehand, folder = freehandFolder, openExternal = url => shell.openExternal(url) } = {}) {
-  let view, target, pending, launchFolder, shown = false;
+  let view, target, pending, launchFolder, handled, shown = false;
   function resize() {
     if (!view || win.isDestroyed()) return;
     const [width, height] = win.getContentSize();
@@ -28,8 +28,8 @@ export function createFreehandView(win, piOrigin, { start = startFreehand, folde
     const session = contents.session;
     session.setPermissionRequestHandler((_source, permission, done) => done(permission === 'clipboard-sanitized-write'));
     session.setPermissionCheckHandler((_source, permission) => permission === 'clipboard-sanitized-write');
-    void session.protocol.unhandle('https');
-    session.protocol.handle('https', async request => {
+    // Electron throws if unhandle() is called before this partition has a handler.
+    if (handled !== session) session.protocol.handle('https', async request => {
       if (!owns(request.url)) {
         // Preserve upstream's external favicon images, not external documents in this view.
         const url = new URL(request.url);
@@ -45,6 +45,7 @@ export function createFreehandView(win, piOrigin, { start = startFreehand, folde
       try { return await forwardFreehand(request, target); }
       catch { return reply(502, { error: 'Freehand 本机服务未响应' }); }
     });
+    handled = session;
     const links = { origin: FREEHAND_ORIGIN, openExternal, onError: () => {}, openLocal };
     async function openLocal(url) {
       const preview = new BrowserWindow({ parent: win, show: false,
