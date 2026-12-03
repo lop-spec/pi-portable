@@ -13,12 +13,9 @@ export function integrateClineAgent({ set, change, prepend, template }) {
   set('components/FreehandWorkspace.tsx', template('cline-agent/FreehandWorkspace.tsx'));
   const appShell = 'components/AppShell.tsx';
   prepend(appShell, 'import { FreehandWorkspace } from "./FreehandWorkspace";\nimport { openDefaultFreehand } from "@/lib/portable-agent-choice";\n');
-  change(appShell, '  const handleNewSession = useCallback((sessionId: string, cwd: string) => {', '  const handleClassicNewSession = useCallback((sessionId: string, cwd: string) => {');
-  change(appShell, '  // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)', `  const handleNewSession = useCallback((sessionId: string, cwd: string) => {
-    void openDefaultFreehand(cwd).then(opened => { if (!opened) handleClassicNewSession(sessionId, cwd); });
-  }, [handleClassicNewSession]);
-
-  // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)`);
+  // The earlier project overlay gives New the unassigned/inbox semantics.
+  change(appShell, '  const handleNewSession = useCallback(async (sessionId: string, _cwd: string) => {', `  const handleNewSession = useCallback(async (sessionId: string, _cwd: string) => {
+    if (await openDefaultFreehand(null)) return;`);
   change(appShell, '            <ChatWindow', '            <FreehandWorkspace />\n            <ChatWindow');
   const defaults = 'components/DefaultSessionSettings.tsx';
   prepend(defaults, 'import { DefaultAgentSetting } from "./DefaultAgentSetting";\n');

@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory(prefix="piweb-freehand-") as root:
     try:
         assert call("/api/ping")["version"] == "0.1.1"
         assert b"Freehand" in call("/", decode=False)
+        assert call("/api/trust", {"cwd": str(workspace), "trusted": True})["ok"]
         sid = call("/api/sessions", {"cwd": str(workspace)})["id"]
         result = call(f"/api/sessions/{sid}/shell", {"command": "printf 'native freehand\\n' > marker && cat marker", "share": False})
         assert "native freehand" in result["output"], result
