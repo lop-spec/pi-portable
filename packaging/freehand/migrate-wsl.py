@@ -92,6 +92,7 @@ with tempfile.TemporaryDirectory(prefix='.freehand-import-', dir=destination.par
             shutil.copy2(source / name, output / name)
             change(output / name)
     copies = []
+    zero_padding = 0
     for group in ('sessions', 'trash'):
         root = output / group
         for folder in list(root.iterdir()) if root.is_dir() else []:
@@ -109,7 +110,12 @@ with tempfile.TemporaryDirectory(prefix='.freehand-import-', dir=destination.par
             journal = folder / 'log' / 'journal.jsonl'
             if journal.is_file():
                 lines = []
-                for line in journal.read_text(encoding='utf-8').splitlines():
+                raw = journal.read_bytes()
+                # A read-only export after an unclean WSL shutdown can contain
+                # filesystem zero-fill after the last complete journal entry.
+                trimmed = raw.rstrip(b'\0')
+                zero_padding += len(raw) - len(trimmed)
+                for line in trimmed.decode('utf-8').split('\n'):
                     if not line.strip():
                         lines.append(line)
                         continue
@@ -125,4 +131,5 @@ with tempfile.TemporaryDirectory(prefix='.freehand-import-', dir=destination.par
     os.replace(output, destination)
 print(json.dumps({'sessions': sum(kind == 'sessions' for kind, _ in copies),
                   'trashed': sum(kind == 'trash' for kind, _ in copies),
-                  'transcripts': sum(flag for _, flag in copies), 'copiedProviderCredentials': False}))
+                  'transcripts': sum(flag for _, flag in copies), 'journalZeroPaddingRemoved': zero_padding,
+                  'copiedProviderCredentials': False}))

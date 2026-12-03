@@ -106,7 +106,8 @@ with tempfile.TemporaryDirectory(prefix='freehand-win-') as tmp, ThreadingHTTPSe
         assert (project / 'tool.txt').read_text() == 'tool-result\n'
         until(lambda: not call('/api/ping')['busy'], 'model turn did not settle')
         assert len(Fixture.received) == 2
-        assert 'tool-result' in json.dumps(Fixture.received[-1]['messages'][-1])
+        result_items = [item for item in Fixture.received[-1]['messages'] if item.get('role') == 'tool']
+        assert any('tool-result' in str(item.get('content')) for item in result_items), result_items
         assert (home / 'sessions' / sid / 'snapshots.json').is_file()
         assert any((home / 'snapshots').glob('*/HEAD'))
         assert (home / 'sessions' / sid / 'prompt.md').read_text(encoding='utf-8').startswith(session.PROMPT.read_text(encoding='utf-8'))

@@ -34,4 +34,4 @@ const server = http.createServer({ requestTimeout: 0 }, (req, res) => {
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
-process.stdout.write(JSON.stringify({ port: server.address().port }) + '\n');
+process.stdout.write('FREEHAND_MODEL_READY ' + JSON.stringify({ port: server.address().port }) + '\n');

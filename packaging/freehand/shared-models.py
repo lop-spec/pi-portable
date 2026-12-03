@@ -84,7 +84,12 @@ def _endpoint():
 
         def read_ready():
             try:
-                ready.put(p.stdout.readline(256))
+                for line in p.stdout:
+                    if line.startswith(b'FREEHAND_MODEL_READY '):
+                        ready.put(line.removeprefix(b'FREEHAND_MODEL_READY '))
+                        break
+                else:
+                    ready.put(b'')
                 while p.stdout.read(65536):
                     pass  # SDK console output stays out of the protocol and logs.
             finally:
