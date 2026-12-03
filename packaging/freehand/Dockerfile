@@ -14,7 +14,7 @@ RUN python3 -m venv /opt/freehand \
     && /opt/freehand/bin/pip install --no-cache-dir "$wheel" \
     && rm -f "$wheel" \
     && ln -s /opt/freehand/bin/freehand /usr/local/bin/freehand \
-    && install -d -o freehand -g freehand /home/freehand/.local/bin \
+    && install -d -o freehand -g freehand /home/freehand/.local /home/freehand/.local/bin \
     && ln -s /opt/freehand/bin/freehand /home/freehand/.local/bin/freehand \
     && /opt/freehand/bin/freehand --version
 COPY model-relay.py /opt/piweb-freehand/model-relay.py
