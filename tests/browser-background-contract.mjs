@@ -9,6 +9,9 @@ const vendor=new URL('../src/browser-agent/vendor/playwright-extension/',import.
 const manifest=JSON.parse(await fs.readFile(new URL('manifest.json',vendor),'utf8'));
 const extensionId=createHash('sha256').update(Buffer.from(manifest.key,'base64')).digest('hex').slice(0,32).split('').map(c=>String.fromCharCode(97+parseInt(c,16))).join('');
 assert.equal(extensionId,backgroundConfig.extensionId);
+assert.equal(manifest.background.type,'module');
+assert.equal(manifest.background.service_worker,'pi-background-entry.mjs');
+assert.equal((await fs.readFile(new URL(manifest.background.service_worker,vendor),'utf8')).replace(/^\/\/.*\r?\n/m,'').trim(),"import './lib/background.mjs';");
 assert(!manifest.permissions.includes('offscreen'));
 assert(!manifest.permissions.includes('storage'),'No new permission grants needed');
 assert.equal(manifest.minimum_chrome_version,'110');

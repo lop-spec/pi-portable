@@ -10,7 +10,7 @@
       "default_popup": "status.html"
    },
    "background": {
-      "service_worker": "lib/background.mjs",
+      "service_worker": "pi-background-entry.mjs",
       "type": "module"
    },
    "description": "Connect your browser to AI agents through Playwright MCP server and CLI. Enables AI-driven web testing, debugging, and automation.",
@@ -27,5 +27,5 @@
    "permissions": [ "debugger", "activeTab", "tabs", "tabGroups" ],
    "minimum_chrome_version": "110",
    "version_name": "0.4.0 + Pi model-only background tab pinning",
-   "version": "0.4.0.7"
+   "version": "0.4.0.8"
 }

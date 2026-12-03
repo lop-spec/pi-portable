@@ -10,7 +10,7 @@ import {resolveDailyBrowserExecutable} from '../src/browser-agent/daily-browser.
 import {ensureBackgroundBroker} from '../src/browser-agent/background-client.mjs';
 import {patchBackgroundBootstrap,patchBackgroundFocusEmulation,patchCompletionWait,patchThoriumToolScope} from '../src/browser-agent/background-mcp-patch.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const FILES=['LICENSE','manifest.json','connect.html','status.html','pi-background.html',
+const FILES=['LICENSE','pi-background-entry.mjs','manifest.json','connect.html','status.html','pi-background.html',
   'pi-background-config.mjs','pi-background-worker.mjs','pi-background-service.mjs','pi-background-tab.mjs','pi-background-pin.mjs','pi-background-offscreen.mjs',
   'lib/background.mjs','lib/ui/authToken.css','lib/ui/authToken.js','lib/ui/connect.js','lib/ui/status.js','lib/ui/icon-16.png','lib/ui/icon-32.png',
   'icons/icon-16.png','icons/icon-32.png','icons/icon-48.png','icons/icon-128.png'];
@@ -87,6 +87,6 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
     applyBackgroundInstall(plan);
     const health=await ensureBackgroundBroker({dataRoot,authFile:plan.authFile,token:plan.token,requireExtension:false});
     console.log(JSON.stringify({brokerReady:true,extensionConnected:Date.now()-health.lastPoll<6000}));
-    console.log(`First install: in ${plan.name}'s extension manager, enable Developer mode, Load unpacked, select ${plan.extensionDir}. Existing install: Reload this extension once. No browser restart is needed.`);
+    console.log(`First install: in ${plan.name}'s extension manager, enable Developer mode, Load unpacked, select ${plan.extensionDir}. Existing install: reload this extension and verify the running worker version.`);
   } catch(e){console.error('[browser-install] '+e.message);process.exitCode=1;}
 }
