@@ -77,6 +77,7 @@ class Turn:
         self.shared, self.first, self.user, self.writer = shared, first, user, writer
         self.writable = bool(writer and writer.is_file() and shared.node.is_file() and _normal(first) and _normal(user))
         self.output = 0
+        self.output_source = 'provider'
         self.reset()
 
     def reset(self):
@@ -106,7 +107,11 @@ class Turn:
         return tail
 
     def clean(self, reply: str, items: list[dict[str, Any]], usage: dict | None = None) -> tuple[str, str]:
-        n = (usage or {}).get("output_tokens")
+        usage = usage or {}
+        n = usage.get("output_tokens")
+        if not (type(n) is int and n > 0) and usage.get("memory_output_token_source") == "o200k_base":
+            n = usage.get("memory_output_tokens")
+            self.output_source = 'returned-content-o200k-base'
         if type(n) is int and n > 0:
             self.output += n
         if (cut := _marker(reply)) < 0:
@@ -147,7 +152,7 @@ class Turn:
                 return
             agent.journal('shared_memory', result=outcome if isinstance(outcome, str) and
                           re.fullmatch(r'[a-z-]{1,64}', outcome) else 'invalid-receipt', wrote=result.get('write') == 'topic',
-                          output=self.output, write=result.get('write'), complete=result.get('complete') is True)
+                          output=self.output, output_source=self.output_source, write=result.get('write'), complete=result.get('complete') is True)
         except (subprocess.SubprocessError, OSError, ValueError, AttributeError):
             agent.journal('shared_memory', result='writer-unavailable', wrote=False, output=self.output, complete=False)
 

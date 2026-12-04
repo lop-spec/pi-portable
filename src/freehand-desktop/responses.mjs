@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { encode } from 'gpt-tokenizer/encoding/o200k_base';
 
 const prefix = 'piweb-v1:';
 const hash = text => createHash('sha256').update(text).digest('base64url');
@@ -114,11 +115,18 @@ function outputItems(message, id) {
 }
 
 const count = value => Math.max(0, Number(value) || 0);
-const responseUsage = value => {
-  const u = value || {};
+const responseUsage = message => {
+  const u = message.usage || {};
+  // Web replies do not expose billing usage. Count returned content separately;
+  // do not fabricate provider token totals or change the 4,000-token boundary.
+  const returned = !count(u.output) && message.provider === 'pi-chatgpt-web'
+    ? (message.content || []).map(part => part.type === 'text' ? part.text :
+      part.type === 'thinking' ? part.thinking : part.type === 'toolCall' ? part.name + String.fromCharCode(10) + JSON.stringify(part.arguments) : '').join(String.fromCharCode(10))
+    : undefined;
   return { input_tokens: count(u.input) + count(u.cacheRead) + count(u.cacheWrite), output_tokens: count(u.output),
     input_tokens_details: { cached_tokens: count(u.cacheRead), cache_write_tokens: count(u.cacheWrite) },
     output_tokens_details: { reasoning_tokens: count(u.reasoning) },
+    ...(returned !== undefined && { memory_output_tokens: encode(returned, { disallowedSpecial: new Set() }).length, memory_output_token_source: 'o200k_base' }),
     ...(Number.isFinite(u.cost?.total) && { cost_usd: u.cost.total }) };
 };
 
@@ -182,7 +190,7 @@ export async function streamPiResponse(res, body, sessionId, models, signal) {
         const incomplete = event.reason === 'length';
         const output = outputItems(final, id);
         const response = { id: `resp_${id}`, object: 'response', model: final.responseModel || body.model,
-          status: incomplete ? 'incomplete' : 'completed', output, usage: responseUsage(final.usage),
+          status: incomplete ? 'incomplete' : 'completed', output, usage: responseUsage(final),
           ...(incomplete && { incomplete_details: { reason: 'max_output_tokens' } }) };
         if (!stream) return json(res, 200, response);
         for (const [output_index, item] of output.entries()) await emit('response.output_item.done', { output_index, item });

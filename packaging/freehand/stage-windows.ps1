@@ -30,6 +30,8 @@ if($LASTEXITCODE -ne 0){throw 'Freehand port could not be applied'}
 Copy-Item -LiteralPath @((Join-Path $PSScriptRoot 'desktop-start.py'),(Join-Path $PSScriptRoot 'migrate-wsl.py')) -Destination $runtime
 New-Item -ItemType Directory (Join-Path $runtime 'bin') | Out-Null
 [IO.File]::WriteAllText((Join-Path $runtime 'bin/freehand'), [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'freehand')).Replace("`r`n","`n"), [Text.UTF8Encoding]::new($false))
+& npm ci --prefix (Join-Path $repo 'src/freehand-desktop') --omit=dev --ignore-scripts --no-audit --no-fund
+if($LASTEXITCODE -ne 0){throw 'Pinned returned-content tokenizer could not be installed'}
 Copy-Item -Recurse -LiteralPath (Join-Path $repo 'src') -Destination $dist
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $dist
 Copy-Item -LiteralPath (Join-Path $repo 'docs/freehand-agent.md') -Destination $dist

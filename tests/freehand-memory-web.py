@@ -109,7 +109,8 @@ try:
     rows = [json.loads(line) for line in (d / 'log/journal.jsonl').read_text('utf-8').splitlines()]
     receipts = [item for item in rows if item.get('kind') == 'shared_memory']
     calls = [item for item in rows if item.get('kind') == 'model_call']
-    result.update(status=status, output_tokens=sum(item.get('output_tokens', 0) for item in calls),
+    result.update(status=status, provider_output_tokens=sum(item.get('output_tokens', 0) for item in calls),
+                  memory_output_tokens=sum(item.get('output', 0) for item in receipts),
                   calls=len(calls), receipts=receipts, topics=[f.name for f in memory.glob('*.md')],
                   received_prompt_sha256=hashlib.sha256(prompts[0].encode()).hexdigest())
     (a.out / 'received-prompt.txt').write_text(prompts[0], encoding='utf-8')
@@ -127,7 +128,7 @@ try:
         contents = '\n'.join(f.read_text('utf-8') for f in memory.glob('*.md'))
         assert 'archive.sqlite' in contents and '14' in contents
         if a.scenario == 'automatic':
-            assert result['output_tokens'] >= 4000, result['output_tokens']
+            assert result['memory_output_tokens'] >= 4000, result['memory_output_tokens']
     result['passed'] = True
     print('PASS', json.dumps(result, ensure_ascii=False), flush=True)
 except BaseException as error:

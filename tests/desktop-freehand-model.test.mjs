@@ -133,3 +133,24 @@ test('web model streams keep alive, reconnect to one submission, and really canc
   assert.equal((await close(id, true)).status, 204);
   assert.equal(aborts, 1, 'acknowledging a result does not cancel the next web tool round');
 });
+
+test('missing web billing usage counts returned output separately, including tool arguments', async t => {
+  const { createRequire } = await import('node:module');
+  const { encode } = createRequire(new URL('../src/freehand-desktop/package.json', import.meta.url))('gpt-tokenizer/encoding/o200k_base');
+  const content = [{ type: 'text', text: 'verified '.repeat(4200) }, { type: 'thinking', thinking: '已核对本地输入。' },
+    { type: 'toolCall', id: 'read-input', name: 'bash', arguments: { command: 'cat project.json' } }];
+  const models = { request: async () => ({ model: { ...other, provider: 'pi-chatgpt-web' },
+    async *open() { yield { type: 'done', reason: 'toolUse', message: { provider: 'pi-chatgpt-web', content,
+      usage: { input: 0, output: 0, cost: { total: 0 } } } }; } }) };
+  const server = http.createServer((req, res) => void forwardFreehandModel(req, res, models));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/v1/responses`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'pi-chatgpt-web/chatgpt-web-astra', stream: false, input: '核对项目' }) });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.usage.output_tokens, 0, 'provider usage must not be fabricated');
+  assert.equal(data.usage.cost_usd, 0);
+  assert.equal(data.usage.memory_output_token_source, 'o200k_base');
+  assert.equal(data.usage.memory_output_tokens, encode(content[0].text + '\n' + content[1].thinking + '\nbash\n' + JSON.stringify(content[2].arguments)).length);
+  assert.ok(data.usage.memory_output_tokens >= 4000);
+});

@@ -119,6 +119,18 @@ console.log(JSON.stringify(input.output === 4000 ? {result:'missing-summary',wri
             assert '4000' in memory_record.read_text('utf-8') and not list(memory.iterdir())
         else:
             assert json.loads((agent/'writer-called.json').read_text('utf-8'))['output'] == 4000
+        # The web transport keeps official usage unknown and supplies an independently tokenized count.
+        web = desktop_shared.Turn(desktop_shared.Sources(agent, node), 'ordinary request', 'ordinary request', writer)
+        web.clean('first returned content', [], {'output_tokens': 0, 'memory_output_tokens': 3999, 'memory_output_token_source': 'o200k_base'})
+        assert web.output == 3999
+        _, draft = web.clean('Visible answer.' + chr(10) + '<!-- pi-memory-v1 {"reviewed":true} -->', [],
+                             {'output_tokens': 0, 'memory_output_tokens': 1, 'memory_output_token_source': 'o200k_base'})
+        assert web.output == 4000 and web.output_source == 'returned-content-o200k-base'
+        if len(sys.argv) > 1:
+            web.commit(above, draft)
+            last = json.loads((above.h/'log/journal.jsonl').read_text('utf-8').splitlines()[-1])
+            assert last['result'] == 'reviewed' and last['complete'] and last['output'] == 4000
+            assert last['output_source'] == 'returned-content-o200k-base'
     finally:
         model.shutdown()
 print('PASS live rules and on-demand CLI paths, reload, native skill isolation and shared memory dispatch')
