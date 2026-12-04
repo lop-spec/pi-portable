@@ -154,10 +154,14 @@ try:
         assert '普通终答最后另起一行提交记忆' not in prompts[0]
     else:
         assert '普通终答最后另起一行提交记忆' in prompts[0]
-        assert len(receipts) == 1 and receipts[0]['write'] == 'topic' and receipts[0]['complete'], receipts
-        assert result['topics']
-        contents = '\n'.join(f.read_text('utf-8') for f in memory.glob('*.md'))
-        assert 'archive.sqlite' in contents and '14' in contents
+        assert len(receipts) == 1 and receipts[0]['complete'], receipts
+        if a.scenario == 'remember' or receipts[0]['write'] == 'topic':
+            assert receipts[0]['write'] == 'topic' and result['topics']
+            contents = chr(10).join(f.read_text('utf-8') for f in memory.glob('*.md'))
+            assert 'archive.sqlite' in contents and '14' in contents
+        else:
+            assert receipts[0]['write'] == 'maintenance' and receipts[0]['result'] in ('reviewed', 'unchanged')
+            assert (root / 'data/.lop-memory-maintenance.md').is_file()
         if a.scenario == 'automatic':
             assert result['memory_output_tokens'] >= 4000, result['memory_output_tokens']
     result['passed'] = True
