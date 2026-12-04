@@ -58,6 +58,8 @@ $bin=Join-Path $python 'python.exe'
 if($LASTEXITCODE -ne 0){throw 'Packaged Windows Freehand kernel test failed'}
 & $bin -I -X utf8 (Join-Path $repo 'tests/freehand-shared-profile.py') (Join-Path $dist 'src/freehand-desktop/shared-memory.mjs')
 if($LASTEXITCODE -ne 0){throw 'Packaged shared rules, skills or memory adapter test failed'}
+& $bin -I -X utf8 (Join-Path $repo 'tests/freehand-history.py')
+if($LASTEXITCODE -ne 0){throw 'Conversation history paging test failed'}
 $receipt=[ordered]@{commit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;electron='45.4.1';kernel='Freehand 0.1.1';python='3.14.5';upstreamWheelSha256=$hashes['freehand_ai-0.1.1-py3-none-any.whl']}
 $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dist 'build.json') -Encoding utf8
 $zip=Join-Path $repo 'freehand-desktop-win-x64.zip'

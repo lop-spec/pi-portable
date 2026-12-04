@@ -124,3 +124,7 @@ replace('runtime/agent.py', '            new_items, calls, reply = self.provider
 replace('runtime/agent.py', '                return ("replied" if interactive else "done"), reply',
         '                if self._desktop_turn:\n                    self._desktop_turn.commit(self, draft)\n'
         '                return ("replied" if interactive else "done"), reply')
+
+# Conversation history is paged for interactive display; export/rewind keep the complete history.
+from runpy import run_path
+run_path(str(bundle / 'port-session-history.py'), init_globals={'replace': replace, 'bundle': bundle, 'package': package})
