@@ -144,3 +144,7 @@ replace('web/app.js', '    data = await api(`/api/sessions/${id}`);',
 replace('web/app.js', '  drawHistory(data.history, atWork(data.state));', '  drawHistory(data.history, atWork(data.state), data.before);')
 replace('web/app.js', '    await loadOverview(project, current).catch(() => { if (current()) drawSessions(); });',
         '    void loadOverview(project, current).catch(() => { if (current()) drawSessions(); });')
+
+# Aborting a superseded GET is a normal browser action. Winsock may report WSAECONNABORTED rather than RESET.
+replace('server.py', '        except (BrokenPipeError, ConnectionResetError):',
+        '        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):')
