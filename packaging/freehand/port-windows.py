@@ -48,6 +48,12 @@ for name, count in (('runtime/agent.py', 1), ('runtime/auth.py', 1), ('session.p
 # Windows shares and cannot move a directory with its own locked file open. Keep
 # the upstream lock-check/release before the trash move, not a no-op lock.
 replace('runtime/agent.py', 'shutil.which("bash") or shutil.which("sh") or "bash"', 'winproc.bash()')
+replace('runtime/agent.py', '        with open(outfile, "wb") as f:\n            f.write(f"$ {cmd}\\n".encode())',
+        '        with winproc.bash_argv(cmd) as argv, open(outfile, "wb") as f:\n            f.write(f"$ {cmd}\\n".encode())')
+replace('runtime/agent.py', '        shell = winproc.bash()\n',
+        '')
+replace('runtime/agent.py', '            argv = [shell, "-lc", cmd]\n',
+        '')
 replace('runtime/agent.py', 'os.killpg(proc.pid, signal.SIGKILL)', 'winproc.kill(proc)')
 replace('runtime/agent.py', 'os.killpg(p.pid, signal.SIGKILL)', 'winproc.kill(p)', 3)
 replace('inputs.py', '["bash", "-lc", command]', '[winproc.bash(), "-lc", command]')
@@ -76,6 +82,8 @@ replace('runtime/providers.py', 'return urllib.request.build_opener(_HTTPHandler
         'return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(), *([urllib.request.ProxyHandler({})] if direct else []))')
 replace('runtime/providers.py', '            with _abortable_opener(tracker).open(req, timeout=response_timeout(agent)) as resp:',
         '            local = shared_models.request_for(req)\n            with _abortable_opener(tracker, direct=local is not req).open(local, timeout=response_timeout(agent)) as resp:')
+replace('runtime/providers.py', '    try:\n        with _SocketTracker(agent) as tracker:\n            local = shared_models.request_for(req)',
+        '    try:\n        if shared_models.is_web_turn(url, body):\n            try:\n                return shared_models.read_web_turn(agent, req, read_stream, _SocketTracker, _abortable_opener, response_timeout(agent))\n            except (OSError, EOFError, http.client.HTTPException, StreamInterrupted, StreamFailure, shared_models.WebTurnStalled) as exc:\n                agent._check_cancel()\n                raise HTTPStatusError(400, json.dumps({"error": {"code": "freehand_web_turn_failed", "message": str(exc)}})) from None\n        with _SocketTracker(agent) as tracker:\n            local = shared_models.request_for(req)')
 replace('runtime/auth.py', 'import urllib.request\n', 'import urllib.request\nfrom freehand.runtime import shared_models\n')
 replace('runtime/auth.py', 'with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:',
         'with shared_models.open_model(urllib.request.Request(url, headers=headers), timeout) as resp:')
@@ -120,7 +128,7 @@ replace('runtime/agent.py', '            new_items, calls, reply = self.provider
         '            new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))\n'
         '            draft = ""\n'
         '            if self._desktop_turn:\n'
-        '                reply, draft = self._desktop_turn.clean(reply, new_items)\n')
+        '                reply, draft = self._desktop_turn.clean(reply, new_items, resp.get("usage"))\n')
 replace('runtime/agent.py', '                return ("replied" if interactive else "done"), reply',
         '                if self._desktop_turn:\n                    self._desktop_turn.commit(self, draft)\n'
         '                return ("replied" if interactive else "done"), reply')

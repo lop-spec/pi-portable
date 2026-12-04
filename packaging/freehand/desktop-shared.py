@@ -30,7 +30,6 @@ def profile_path() -> Path | None:
 class Sources:
     agent: Path
     node: Path
-    writer: Path | None
 
     def rule_file(self) -> Path | None:
         return next((self.agent / name for name in RULE_FILES if (self.agent / name).is_file()), None)
@@ -47,9 +46,7 @@ def sources() -> Sources | None:
             return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    worker = os.environ.get('FREEHAND_PI_MODEL_WORKER')
-    writer = Path(worker).with_name('shared-memory.mjs') if worker and Path(worker).is_absolute() else None
-    return Sources(data / '.pi' / 'agent', node, writer)
+    return Sources(data / '.pi' / 'agent', node)
 
 
 def _user_text(text: str) -> str:
@@ -76,11 +73,10 @@ def _marker(text: str) -> int:
 
 
 class Turn:
-    def __init__(self, shared, first, user):
-        self.shared, self.first, self.user = shared, first, user
-        writer_source = shared.agent / 'extensions' / 'lop-memory-inject.ts'
-        self.writable = bool(shared.writer and shared.writer.is_file() and shared.node.is_file() and writer_source.is_file()
-                             and _normal(first) and _normal(user))
+    def __init__(self, shared, first, user, writer):
+        self.shared, self.first, self.user, self.writer = shared, first, user, writer
+        self.writable = bool(writer and writer.is_file() and shared.node.is_file() and _normal(first) and _normal(user))
+        self.output = 0
         self.reset()
 
     def reset(self):
@@ -109,7 +105,10 @@ class Turn:
         tail, self.pending = self.pending, ''
         return tail
 
-    def clean(self, reply: str, items: list[dict[str, Any]]) -> tuple[str, str]:
+    def clean(self, reply: str, items: list[dict[str, Any]], usage: dict | None = None) -> tuple[str, str]:
+        n = (usage or {}).get("output_tokens")
+        if type(n) is int and n > 0:
+            self.output += n
         if (cut := _marker(reply)) < 0:
             return reply, ''
         visible, trailer = reply[:cut].rstrip(), reply[cut:].lstrip()
@@ -134,19 +133,24 @@ class Turn:
         return visible, trailer
 
     def commit(self, agent, trailer: str) -> None:
-        if not self.writable or not trailer or agent._cancel.is_set() or len(trailer) > 8_000:
+        if not self.writable or agent._cancel.is_set():
             return
         try:
-            record = winproc.run([str(self.shared.node), str(self.shared.writer), str(self.shared.agent)],
+            record = winproc.run([str(self.shared.node), str(self.writer), 'settle'],
                                  input=json.dumps({'final': trailer, 'firstMessage': self.first,
-                                                   'lastMessage': self.user, 'id': agent.h.name}),
+                                                   'lastMessage': self.user, 'id': agent.h.name,
+                                                   'output': self.output, 'agentDir': str(self.shared.agent)}),
                                  encoding='utf-8', capture_output=True, timeout=8, check=True)
             result = json.loads(record.stdout)
             outcome = result.get('result')
+            if outcome in ('below-threshold', 'excluded'):
+                return
             agent.journal('shared_memory', result=outcome if isinstance(outcome, str) and
-                          re.fullmatch(r'[a-z-]{1,64}', outcome) else 'invalid-receipt', wrote=result.get('write') == 'topic')
+                          re.fullmatch(r'[a-z-]{1,64}', outcome) else 'invalid-receipt', wrote=result.get('write') == 'topic',
+                          output=self.output, write=result.get('write'), complete=result.get('complete') is True)
         except (subprocess.SubprocessError, OSError, ValueError, AttributeError):
-            agent.journal('shared_memory', result='writer-unavailable', wrote=False)
+            agent.journal('shared_memory', result='writer-unavailable', wrote=False, output=self.output, complete=False)
+
 
 
 @contextmanager
@@ -159,7 +163,10 @@ def interactive_turn(agent, text):
     rules = path.read_text(encoding='utf-8-sig') if path else ''
     original = agent.prompt
     user = _user_text(text)
-    turn = Turn(shared, _first_text(agent, user), user)
+    published_tools = TOOL_ROOT.search(rules)
+    root = Path(published_tools[1]) if published_tools else None
+    writer = root / "memory-maintenance.mjs" if root and root.is_absolute() else None
+    turn = Turn(shared, _first_text(agent, user), user, writer)
     parts = []
     if rules.strip():
         parts.append(f'<shared_user_rules path="{path.as_posix()}">\n{rules.strip()}\n</shared_user_rules>')
@@ -174,10 +181,10 @@ def interactive_turn(agent, text):
             command = f'{shlex.quote(shared.node.as_posix())} {shlex.quote(script.as_posix())}'
             parts.append(f'按共用规则先查现场。确需查文件记忆时，通过 Bash 用 `{command} --titles` 或 `{command} "短标题"`；已知文件直接定位。')
     if turn.writable:
-        parts.append('有已经证实、值得下次续办共享的新项目事实或资料入口时，在普通终答最后另起一行提交：'
+        parts.append('普通终答最后另起一行提交记忆：有已证实且值得下次续办的新项目事实或资料入口时用：'
                      '<!-- pi-memory-v1 {"slug":"已有文件名去掉.md","type":"project","body":"事实"} -->。'
                      '优先更正旧主题（`replace` 为唯一旧句）；新主题用小写连字符文件名、唯一短标题 `title`（最多10字）、摘要 `hook`（最多125字）；资料入口用 `reference`。'
-                     '不保存临时进度、个人画像、凭据、原始工具输出，不把旧记忆当作授权。没有新事实就不写，不直接编辑记忆文件。')
+                     '不保存临时进度、个人画像、凭据、原始工具输出，不把旧记忆当作授权。没有新事实就提交 <!-- pi-memory-v1 {"reviewed":true} -->。明确要求记住时可用 quote 引用本轮原话一小段；不直接编辑记忆文件。')
     agent.prompt = original + ('\n\n' + '\n\n'.join(parts) if parts else '')
     agent._desktop_turn = turn
     try:

@@ -79,3 +79,57 @@ test('catalogue and inference use the same installed Pi SDK, including extension
   assert.equal((await fetch(base + '/v1/models', { headers: { origin: 'https://piweb.invalid' } })).status, 403);
   assert.equal((await fetch(base + '/accounts')).status, 403);
 });
+
+test('web model streams keep alive, reconnect to one submission, and really cancel on Stop', async t => {
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const { createModelTurns } = await import('../src/freehand-desktop/model-turns.mjs');
+  const turns = createModelTurns({ heartbeatMs: 15 });
+  let submits = 0, aborts = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const models = { request: async (_body, _session, signal) => ({ model: other,
+    async *open() {
+      submits++;
+      signal.addEventListener('abort', () => { aborts++; }, { once: true });
+      yield { type: 'text_delta', contentIndex: 0, delta: 'once' };
+      await Promise.race([gate, new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))]);
+      if (!signal.aborted) yield { type: 'done', reason: 'stop', message: { content: [{type:'toolCall', name:'bash', id:'one-tool', arguments:{command:'true'}}] } };
+    },
+  }) };
+  const server = http.createServer(async (req, res) => {
+    const abort = new AbortController(); res.once('close', () => abort.abort());
+    if (req.method === 'DELETE') { turns.close(req.headers['x-freehand-turn'], req.headers['x-freehand-consumed'] === '1'); res.writeHead(204).end(); return; }
+    const raw = Buffer.concat(await Array.fromAsync(req));
+    try { await turns.reply(req.headers['x-freehand-turn'], res, raw, JSON.parse(raw), 'test', models, abort.signal, Number(req.headers['x-freehand-after'] || 0)); }
+    catch (e) { if (!abort.signal.aborted) res.destroy(e); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { release(); server.closeAllConnections(); server.close(); });
+  const url = `http://127.0.0.1:${server.address().port}/v1/responses`;
+  const id = 'a'.repeat(32), stopped = 'b'.repeat(32);
+  const send = (id, after = 0, resume = false) => fetch(url, { method: 'POST', headers: {
+    'content-type': 'application/json', 'x-freehand-turn': id, 'x-freehand-after': String(after), ...(resume ? {'x-freehand-resume':'1'} : {}),
+  }, body: JSON.stringify({ model: 'pi-chatgpt-web/example', input: 'test' }) });
+  const close = (id, consumed = false) => fetch(url, { method: 'DELETE', headers: { 'x-freehand-turn': id, 'x-freehand-consumed': String(Number(consumed)) } });
+  assert.equal((await send('c'.repeat(32), 0, true)).status, 404);
+  const reader = (await send(id)).body.getReader();
+  const dec = new TextDecoder(); let first = '';
+  while (!first.includes('"delta":"once"') || (first.match(/: keep-alive/g) || []).length < 2) first += dec.decode((await reader.read()).value);
+  await reader.cancel();
+  await delay(20);
+  assert.equal(aborts, 0);
+  const resumed = await send(id, 1, true);
+  const stopReader = (await send(stopped)).body.getReader();
+  await stopReader.read();
+  assert.equal((await close(stopped)).status, 204);
+  assert.equal(aborts, 1);
+  await stopReader.cancel();
+  assert.equal((await send(stopped, 0, true)).status, 410);
+  release();
+  const rest = await resumed.text();
+  assert.equal(submits, 2, 'one original submission per turn, not one per connection');
+  assert.doesNotMatch(rest, /"delta":"once"/);
+  assert.equal((rest.match(/"call_id":"one-tool"/g) || []).length, 2); // one in the item event, one in the terminal response
+  assert.match(rest, /event: response\.completed/);
+  assert.equal((await close(id, true)).status, 204);
+  assert.equal(aborts, 1, 'acknowledging a result does not cancel the next web tool round');
+});

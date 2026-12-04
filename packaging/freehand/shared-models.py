@@ -1,12 +1,14 @@
 """The normal Freehand Responses provider, using Pi's installed transport only for its managed connection."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import queue
 import secrets
 import subprocess
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -128,3 +130,78 @@ def open_model(req, timeout):
     if mapped is req:
         return urllib.request.urlopen(req, timeout=timeout)
     return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(mapped, timeout=timeout)
+
+
+def is_web_turn(url, body):
+    return url == BASE + "/responses" and body.get("stream", True) and str(body.get("model", "")).startswith("pi-chatgpt-web/")
+
+
+class WebTurnStalled(Exception):
+    pass
+
+
+def read_web_turn(agent, request, read_stream, make_tracker, make_opener, timeout):
+    """Reconnect to the same local worker and resume after the last full SSE event."""
+    mapped = request_for(request)
+    headers = dict(mapped.header_items())
+    headers["X-Freehand-Turn"] = secrets.token_hex(16)
+    limit = agent._retry_limit("stream_max_retries")
+    cursor = 0
+    acknowledged = False
+    last_progress = time.monotonic()
+    consumed = False
+
+    def lines():
+        nonlocal cursor, acknowledged, last_progress
+        for attempt in range(limit + 1):
+            agent._check_cancel()
+            h = {**headers, "X-Freehand-After": str(cursor)}
+            if acknowledged:
+                h["X-Freehand-Resume"] = "1"
+            req = urllib.request.Request(mapped.full_url, data=mapped.data, headers=h, method="POST")
+            try:
+                with make_tracker(agent) as tracker:
+                    with make_opener(tracker, direct=True).open(req, timeout=timeout) as resp:
+                        acknowledged = True
+                        agent._response_started = True
+                        frame = []
+                        for line in resp:
+                            if line.startswith(b":"):
+                                if time.monotonic() - last_progress >= timeout:
+                                    raise WebTurnStalled("The original web model turn stopped making progress.")
+                                continue
+                            if line.strip():
+                                frame.append(line)
+                            elif any(row.startswith(b"data:") for row in frame):
+                                cursor += 1
+                                last_progress = time.monotonic()
+                                yield from frame
+                                yield bytes((10,))
+                                frame = []
+                            else:
+                                frame = []
+                        raise EOFError("The connection to the original web model turn closed.")
+            except urllib.error.HTTPError:
+                raise
+            except (OSError, http.client.HTTPException, EOFError):
+                agent._check_cancel()
+                if attempt == limit:
+                    raise
+                agent._sleep(0.2)
+
+    events = lines()
+    try:
+        result = read_stream(events)
+        agent._check_cancel()
+        consumed = True
+        return result
+    finally:
+        events.close()
+        # Successful consumption releases the buffered response. On Stop or
+        # exhausted reconnects, the same message cancels the original run.
+        close = urllib.request.Request(mapped.full_url, headers={**headers, "X-Freehand-Consumed": str(int(consumed))}, method="DELETE")
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(close, timeout=2):
+                pass
+        except (OSError, http.client.HTTPException):
+            pass

@@ -3,6 +3,8 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -43,6 +45,20 @@ def bash():
             return path
         raise FileNotFoundError("Git Bash is required for Freehand's Bash tool")
     return shutil.which("bash") or shutil.which("sh") or "bash"
+
+
+@contextmanager
+def bash_argv(command):
+    shell = bash()
+    if os.name != "nt":
+        yield [shell, "-lc", command]
+        return
+    # Windows Git Bash can silently truncate a long -c argument. Keep the
+    # login shell, but read the UTF-8 command from a file instead of argv.
+    with tempfile.TemporaryDirectory(prefix="freehand-bash-") as folder:
+        script = Path(folder) / "command.sh"
+        script.write_bytes(command.encode("utf-8"))
+        yield [shell, "-lc", 'fh_script=$1; shift; source "$fh_script"', shell, script.as_posix()]
 
 
 def kill_tree(pid, sig=None):

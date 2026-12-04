@@ -14,6 +14,7 @@ from freehand.runtime.agent import Agent
 
 class LocalModel(BaseHTTPRequestHandler):
     requests = []
+    usage = 4000
 
     def log_message(self, *_):
         pass
@@ -28,6 +29,7 @@ class LocalModel(BaseHTTPRequestHandler):
             body = {'id': 'fixture', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'fixture', 'choices': [
                 {'index': 0, 'delta': {'role': 'assistant', 'content': part}, 'finish_reason': 'stop' if i == len(chunks)-1 else None}]}
             data.append('data: ' + json.dumps(body) + '\n\n')
+        data.append('data: '+json.dumps({'choices': [], 'usage': {'prompt_tokens': 100, 'completion_tokens': self.usage, 'total_tokens': self.usage+100}})+chr(10)*2)
         response = (''.join(data) + 'data: [DONE]\n\n').encode()
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
@@ -40,15 +42,13 @@ with tempfile.TemporaryDirectory(prefix='freehand-shared-') as tmp, ThreadingHTT
     root = Path(tmp)
     fh, pi, work = [root / p for p in ('freehand', 'pi', 'untrusted-project')]
     agent = pi / 'data/.pi/agent'
-    ext = agent / 'extensions'
     old_skill = agent / 'skills/should-not-be-imported'
     native_skill = fh / 'skills/native-freehand-skill'
     rules_dir = root / 'shared/rules-ondemand'
     tools_dir = root / 'tools'
-    for dir in (fh, pi, work, ext, old_skill, native_skill, rules_dir, tools_dir):
+    for dir in (fh, pi, work, agent, old_skill, native_skill, rules_dir, tools_dir):
         dir.mkdir(parents=True, exist_ok=True)
-    os.environ.update(FREEHAND_HOME=str(fh), FREEHAND_PI_WEB_PROFILE=str(pi),
-                      FREEHAND_PI_MODEL_WORKER=str(Path(sys.argv[1]).resolve().with_name('model-worker.mjs')))
+    os.environ.update(FREEHAND_HOME=str(fh), FREEHAND_PI_WEB_PROFILE=str(pi))
     node = Path(shutil.which('node.exe')).resolve()
     rules = agent / 'AGENTS.md'
     targets = f'前缀 `{rules_dir.parent.as_posix()}/`。\n- 本机事务工具根：`{tools_dir.as_posix()}`。\n'
@@ -59,11 +59,21 @@ with tempfile.TemporaryDirectory(prefix='freehand-shared-') as tmp, ThreadingHTT
     (old_skill / 'SKILL.md').write_text('---\nname: should-not-be-imported\n---\n', encoding='utf-8')
     (native_skill / 'SKILL.md').write_text('---\nname: native-freehand-skill\n---\n', encoding='utf-8')
     (pi / 'desktop.json').write_text(json.dumps({'data': str(pi / 'data'), 'node': str(node)}), encoding='utf-8')
-    (ext / 'lop-memory-inject.ts').write_text('''import fs from 'node:fs';
-export async function commitSharedMemory({ final, agentDir }) {
-  fs.writeFileSync(agentDir + '/writer-called.json', final);
-  return { result: 'body', write: 'topic' };
-}
+    writer = tools_dir / 'memory-maintenance.mjs'
+    if len(sys.argv) > 1:
+        cli = Path(sys.argv[1]).resolve()
+        memory = root / 'memory'
+        memory.mkdir()
+        source = cli.read_text(encoding='utf-8')
+        old = "'C:/Users/lop/.claude/projects/C--Users-lop-Documents/memory'"
+        assert source.count(old) == 1
+        writer.write_text(source.replace(old, json.dumps(memory.as_posix())), encoding='utf-8')
+    else:
+        writer.write_text('''import fs from 'node:fs';
+const input = JSON.parse(fs.readFileSync(0,'utf8'));
+if (process.argv[2] !== 'settle') process.exit(1);
+fs.writeFileSync(input.agentDir + '/writer-called.json', JSON.stringify(input));
+console.log(JSON.stringify(input.output === 4000 ? {result:'missing-summary',write:'maintenance',complete:false} : {result:'below-threshold',write:'none'}));
 ''', encoding='utf-8')
     session.write_settings({'provider': 'openai-chat', 'auth': 'none', 'model': 'fixture', 'session_titles':'off',
                             'api_base': f'http://127.0.0.1:{model.server_port}/v1', 'progress_updates': False})
@@ -92,12 +102,23 @@ export async function commitSharedMemory({ final, agentDir }) {
         second = str(LocalModel.requests[-1]['messages'][0])
         assert 'SHARED_POLICY_B' in second and 'SHARED_POLICY_A' not in second
         assert not (agent / 'writer-called.json').exists()
-        # A simulated normal final answer uses the same internal writer path;
-        # never create a live model session that writes a test memory topic.
-        normal = desktop_shared.Turn(desktop_shared.sources(), 'fixture', 'fixture')
-        normal.commit(a, '<!-- pi-memory-v1 {"slug":"shared-fixture","type":"project","body":"fixture"} -->')
-        assert json.loads((agent/'writer-called.json').read_text(encoding='utf-8').split('pi-memory-v1 ', 1)[1].split(' -->',1)[0])['slug'] == 'shared-fixture'
-        assert 'shared_memory' in a.h.joinpath('log/journal.jsonl').read_text(encoding='utf-8')
+        memory_record = agent/'data/.lop-memory-maintenance.md'
+        assert not memory_record.exists()
+        LocalModel.usage = 3999
+        below = Agent(session.create(work, interactive=True)); below.start(); below.submit('A regular short request.')
+        assert not memory_record.exists() and 'shared_memory' not in (below.h/'log/journal.jsonl').read_text('utf-8')
+        if len(sys.argv) == 1:
+            input = json.loads((agent/'writer-called.json').read_text('utf-8'))
+            assert input['output'] == 3999 and input['final'].startswith('<!-- pi-memory-v1 ')
+        LocalModel.usage = 4000
+        above = Agent(session.create(work, interactive=True)); above.start(); above.submit('A regular long request.')
+        records = [json.loads(l) for l in (above.h/'log/journal.jsonl').read_text('utf-8').splitlines()]
+        row, = [x for x in records if x.get('kind') == 'shared_memory']
+        assert row['output'] == 4000 and row['write'] == 'maintenance'
+        if len(sys.argv) > 1:
+            assert '4000' in memory_record.read_text('utf-8') and not list(memory.iterdir())
+        else:
+            assert json.loads((agent/'writer-called.json').read_text('utf-8'))['output'] == 4000
     finally:
         model.shutdown()
 print('PASS live rules and on-demand CLI paths, reload, native skill isolation and shared memory dispatch')
