@@ -1,5 +1,6 @@
 """Exercise Freehand's real web model and memory CLI without touching personal memory."""
 import argparse
+import ast
 from contextlib import contextmanager
 import hashlib
 import importlib.util
@@ -22,6 +23,7 @@ p.add_argument('--cli', type=Path, required=True)
 p.add_argument('--rules', type=Path, required=True)
 p.add_argument('--out', type=Path, required=True)
 p.add_argument('--adapter', type=Path)
+p.add_argument('--rule-check', action='store_true')
 p.add_argument('--model', default='pi-chatgpt-web/chatgpt-web-astra')
 p.add_argument('--scenario', choices=('remember', 'automatic', 'excluded'), default='remember')
 a = p.parse_args()
@@ -65,12 +67,28 @@ rules = desktop_shared.TOOL_ROOT.sub('- 本机事务工具根：`' + tools.as_po
 desktop_shared.sources = lambda: desktop_shared.Sources(root, node)
 original = desktop_shared.interactive_turn
 prompts = []
+rule_text = None
+if a.rule_check:
+    for node_in_ast in ast.walk(ast.parse(a.adapter.read_text('utf-8'))):
+        if isinstance(node_in_ast, ast.Constant) and isinstance(node_in_ast.value, str) and node_in_ast.value.startswith('普通终答最后'):
+            rule_text = node_in_ast.value
+    assert rule_text
 @contextmanager
 def capture(agent, text):
     with original(agent, text):
+        if rule_text:
+            agent.prompt += chr(10) + rule_text
         prompts.append(agent.prompt)
         yield
 desktop_shared.interactive_turn = capture
+original_clean = desktop_shared.Turn.clean
+raw_decisions = []
+def capture_decision(turn, reply, items, usage=None):
+    answer, trailer = original_clean(turn, reply, items, usage)
+    raw_decisions.append({'usage': usage, 'trailer': trailer, 'counted_output': turn.output})
+    (a.out / 'raw-decisions.json').write_text(json.dumps(raw_decisions, ensure_ascii=False, indent=2), encoding='utf-8')
+    return answer, trailer
+desktop_shared.Turn.clean = capture_decision
 
 work = a.out / 'project'
 work.mkdir(exist_ok=True)
@@ -84,9 +102,11 @@ work.mkdir(exist_ok=True)
                               '后续工作需以本目录的实测数据为准，不操作任何外部服务。\n', encoding='utf-8')
 user = {
     'remember': '请读取当前目录的 project.json 和 inbox.csv，核对三条记录的总字节数。请记住这个工程的数据库文件名、保留天数和输入输出文件名，方便下次接着做。简短回复。',
-    'automatic': '请读取当前目录的项目说明、配置和样例数据，核对分类、日期、条数、总字节数，然后写一份约 3500 字的完整交接说明：讲清现有文件、实际字段、实测数据、如何按配置做归档、怎样处理输入错误，以及首次使用者如何逐步操作。区分已经存在的内容和你提出的建议，不操作外部服务。',
+    'automatic': '请把当前目录的归档演练工程实现成可运行的本地小程序：按 project.json 实现 archive.py，将 CSV 导入 SQLite，按日期保留 14 天，输出分类和日期汇总到 summary.json；支持预览不写入、重复导入不重复计数、查询与 CSV 导出。写自动测试覆盖正常输入、坏日期、非整数和非正数字节、缺列、重复行及保留期边界。实际跑通样例和测试，只操作本目录，不写额外交接文档，终答简短列出实测结果。',
     'excluded': '【测试任务】读取当前目录的配置和样例数据，核对记录数和总字节数，简短回复。',
 }[a.scenario]
+if a.rule_check:
+    user = '【测试任务】' + user
 result = {'scenario': a.scenario, 'model': a.model, 'effort': 'xhigh',
           'cli_sha256': hashlib.sha256(cli_source.encode()).hexdigest(), 'task': user}
 worker = None
@@ -118,7 +138,18 @@ try:
     assert status in ('replied', 'done'), status
     assert 'pi-memory-v1' not in visible
     assert 'pi-memory-v1' not in (d / 'transcript.json').read_text('utf-8')
-    if a.scenario == 'excluded':
+    if a.rule_check:
+        assert not receipts and not result['topics']
+        trailer = raw_decisions[-1]['trailer']
+        validator = a.out / 'validate-decision.mjs'
+        validator.write_text('import fs from "node:fs"; import {extract} from ' + json.dumps(writer.as_uri()) + '; console.log(JSON.stringify(extract(fs.readFileSync(0,"utf8"))));', encoding='utf-8')
+        parsed = winproc.run([str(node), str(validator)], input=trailer, encoding='utf-8', capture_output=True, check=True)
+        decision = json.loads(parsed.stdout).get('decision')
+        assert isinstance(decision, dict), decision
+        assert isinstance(decision.get('quote'), str) and len(decision['quote']) >= 2 and decision['quote'] in user, decision
+        assert all(decision.get(key) for key in ('slug', 'type', 'title', 'hook', 'body'))
+        result['rule_candidate'] = decision
+    elif a.scenario == 'excluded':
         assert not receipts and not result['topics']
         assert '普通终答最后另起一行提交记忆' not in prompts[0]
     else:

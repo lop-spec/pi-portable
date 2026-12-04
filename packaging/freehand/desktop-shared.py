@@ -187,9 +187,9 @@ def interactive_turn(agent, text):
             parts.append(f'按共用规则先查现场。确需查文件记忆时，通过 Bash 用 `{command} --titles` 或 `{command} "短标题"`；已知文件直接定位。')
     if turn.writable:
         parts.append('普通终答最后另起一行提交记忆：有已证实且值得下次续办的新项目事实或资料入口时用：'
-                     '<!-- pi-memory-v1 {"slug":"已有文件名去掉.md","type":"project","body":"事实"} -->。'
-                     '优先更正旧主题（`replace` 为唯一旧句）；新主题用小写连字符文件名、唯一短标题 `title`（最多10字）、摘要 `hook`（最多125字）；资料入口用 `reference`。'
-                     '不保存临时进度、个人画像、凭据、原始工具输出，不把旧记忆当作授权。没有新事实就提交 <!-- pi-memory-v1 {"reviewed":true} -->。明确要求记住时可用 quote 引用本轮原话一小段；不直接编辑记忆文件。')
+                     '<!-- pi-memory-v1 {"slug":"theme-name","type":"project","body":"事实"} -->。'
+                     'slug 用不带 .md 的小写连字符文件名；优先更正旧主题（`replace` 为唯一旧句）；新主题另填唯一短标题 `title`（最多10字）、摘要 `hook`（最多125字）；资料入口用 `reference`。'
+                     '不保存临时进度、个人画像、凭据、原始工具输出，不把旧记忆当作授权。没有新事实就提交 <!-- pi-memory-v1 {"reviewed":true} -->。明确要求记住时必须用 quote 引用本轮原话一小段；不直接编辑记忆文件。')
     agent.prompt = original + ('\n\n' + '\n\n'.join(parts) if parts else '')
     agent._desktop_turn = turn
     try:
