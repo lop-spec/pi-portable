@@ -115,7 +115,7 @@
     },
     "components/ChatWindow.tsx": {
       "baseSha": "1871f16798894ae30dc49a6efc3f7b0db74b35a50152815ebbce5451d68e27b1",
-      "sha": "e5ce2db4ee119d7a4c6fecd58c7e462ce8d15a8480a7351e8d74909f045d9699"
+      "sha": "9814c7670d11f3c9d71710a7565ec2be08c0cc14bc247de68356f27e88768e63"
     },
     "components/CodeBlockHighlighter.tsx": {
       "baseSha": null,
@@ -139,7 +139,7 @@
     },
     "components/conversation/turn-model.ts": {
       "baseSha": null,
-      "sha": "75f99be5dfadde86d0a0c43c56a55231c000c78d4d39220ed68ac34223b154cf"
+      "sha": "64dd1203acbe3a2cefa6a5376a2f0f6df8e0e894db375867ab378e5c4f0ef173"
     },
     "components/DirectoryPicker.tsx": {
       "baseSha": "05a51419cf39be8b7b98deb8fa3e421fc39a31fa33b86b13faf0142085ce37ae",
@@ -467,11 +467,11 @@
     },
     "lib/session-list-scanner.test.mjs": {
       "baseSha": "4364fd653201ba8eff2e134f0bc629fa2f4e639a3075f1e7aa57bf23ecf0efba",
-      "sha": "88f45da4a6ab9f69a9aea23274adef899dcb47cdfdbb57e1568438460e345ca0"
+      "sha": "c2ed7f551cf8df7f9a4423f61060507e6f9c4c7e7efe2e9313c4c3b2d4e2fa5a"
     },
     "lib/session-list-scanner.ts": {
       "baseSha": "ca1ee7359e97e620daeb426a7ac46191b893e251f1eeff64ec38dfc6566613b1",
-      "sha": "8832e46457dd3aa7e692c0ab42e65432ed5993bff077d992e2b09ff67503488d"
+      "sha": "8f70e6b5acb667c0c344dfa7dbd4874474713004c2cfb24a26989e5ea2ef9ee5"
     },
     "lib/session-reader.chat-view.test.mjs": {
       "baseSha": null,

@@ -263,7 +263,7 @@ test('session list transports previews only; hot history reuses a bounded browse
   assert.match(hook, /const cached = (?:readSessionViewSnapshot|getSessionViewSnapshot)\(\w+(?:\.id)?\)/);
   assert.match(hook, /cached\?\.revision === d\.snapshotRevision/);
   assert.match(hook, /deleteSessionViewSnapshot\(\w+\)/);
-  assert.match(integrated.get('components/ChatWindow.tsx'), /loadingHistory=\{loading\}/);
+  assert.match(integrated.get('components/ChatWindow.tsx'), /loadingHistory=\{loading \|\| \(!session && !newSessionCwd\)\}/);
   assert.doesNotMatch(integrated.get('components/ChatWindow.tsx'), /t\("chat\.loadingSession"\)/);
   assert.match(integrated.get('components/ChatInput.tsx'), /const sendDisabled = loadingHistory \|\| pasteStatus\.busy/);
   assert.match(integrated.get('components/ChatInput.tsx'), /disabled=\{sendDisabled\}/);
@@ -297,7 +297,9 @@ test('turn process uses Craft work log for history and live without independent 
   assert.match(chat, /portableProcessTimeline\(\d+, 1, finalAssistantIdx, \{ finalIdx: finalAssistantIdx, finalBlocks: finalProcessBlocks/);
   assert.match(chat, /portableProcessTimeline\(\d+, 1, count - 1, \{ live: true/);
   assert.match(chat, /portableProcessTimeline\(\d+, 0, count - 1, \{ live: turn\.live \}\)/);
-  assert.match(chat, /findFinalAssistantIndex\(messages as AgentMessage\[\], (?:-1|0), count\)/);
+  assert.match(chat, /const finalIdx = turn\.live \? -1 : findLastAssistantIndex\(messages\)/);
+  assert.match(chat, /const finalAssistantIdx = findLastAssistantIndex\(messages, 1\)/);
+  assert.match(chat, /const end = getTimelineEnd\(finalAssistant\)/);
   // Failed intermediate replies keep the native error view; tool results are not rendered twice.
   assert.match(chat, /const broken = i !== options\.finalIdx && Boolean\(getAssistantErrorMessage\(message\) \|\| isAssistantTruncated\(message\)\)/);
   assert.match(chat, /if \(item\.role === "toolResult"\) continue;/);

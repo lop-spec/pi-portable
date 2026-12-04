@@ -16,23 +16,15 @@ function getReadyJobReplacementReason(
 	ctx: ExtensionContext,
 	settings: ResolvedCompactionSettings,
 ): InvalidationReason | undefined {
-	return getReadyJobContextInvalidationReason(ready, ctx, settings);
+	const reason = getReadyJobContextInvalidationReason(ready, ctx, settings);
+	if (reason) return reason;
+	const branch = ctx.sessionManager.getBranch();
+	const snapshot = branch.findIndex(entry => entry.id === ready.snapshotLeafId);
+	if (branch.slice(snapshot + 1).some(entry => entry.type === "compaction")) return InvalidationReason.SUPERSEDED;
 }
 
 function canApplyReadyCompaction(ctx: ExtensionContext): boolean {
 	return ctx.isIdle() && !ctx.hasPendingMessages();
-}
-
-function shouldForceApplyReadyCompaction(ctx: ExtensionContext, deps: StartAsyncJobDependencies): boolean {
-	if (ctx.isIdle() || ctx.hasPendingMessages()) return false;
-	if (!ctx.signal || ctx.signal.aborted) return false;
-
-	const usage = ctx.getContextUsage();
-	if (!usage || usage.tokens === null) return false;
-	// A downstream caller may use one absolute token watermark with unknown capacity.
-	if (deps.getForceThreshold) return usage.tokens >= deps.getForceThreshold();
-	if (usage.contextWindow <= 0) return false;
-	return usage.tokens > Math.floor(usage.contextWindow * deps.getStartRatio());
 }
 
 function normalizeProviderHeaders(headers: ProviderHeaders | undefined): Record<string, string> | undefined {
@@ -94,7 +86,6 @@ interface StartAsyncJobDependencies {
 	) => Promise<CompactionResult>;
 	readonly getCompactionSettings: (ctx: ExtensionContext) => ResolvedCompactionSettings;
 	readonly getStartRatio: () => number;
-	readonly getForceThreshold?: () => number;
 	readonly getTimeoutMs: () => number;
 	readonly isEnabled: () => boolean;
 	readonly setCliStatus: (ctx: ExtensionContext, statusKey: string, text: string | undefined) => void;
@@ -149,32 +140,50 @@ export function startAsyncJob(
 	);
 }
 
+function validReadyCompaction(ctx: ExtensionContext, state: RuntimeState, deps: StartAsyncJobDependencies): ReadyJob | undefined {
+	const ready = state.ready;
+	if (state.status !== "ready" || !ready || state.applyInFlight) return;
+	const reason = getReadyJobReplacementReason(ready, ctx, deps.getCompactionSettings(ctx));
+	if (reason) {
+		markStale(state, reason);
+		setCliStatus(deps, ctx, state, undefined);
+		return;
+	}
+	return ready;
+}
+
 export function applyReadyCompaction(
 	ctx: ExtensionContext,
 	state: RuntimeState,
 	deps: StartAsyncJobDependencies = defaultStartAsyncJobDependencies,
 ): boolean {
-	if (state.status !== "ready" || !state.ready || state.applyInFlight) return false;
-	const replacementReason = getReadyJobReplacementReason(state.ready, ctx, deps.getCompactionSettings(ctx));
-	if (replacementReason) {
-		markStale(state, replacementReason);
-		setCliStatus(deps, ctx, state, undefined);
-		return false;
-	}
-	if (!canApplyReadyCompaction(ctx) && !shouldForceApplyReadyCompaction(ctx, deps)) {
+	const ready = validReadyCompaction(ctx, state, deps);
+	if (!ready) return false;
+	if (!canApplyReadyCompaction(ctx)) {
+		// ctx.compact() is the manual entry point and cancels a running agent.
+		// Keep the summary ready for the SDK's next tool/model boundary instead.
 		setCliStatus(deps, ctx, state, `${state.adapterLabel}: ready`);
 		return false;
 	}
-	const correlation = getJobCorrelation(state.ready);
-	const shouldAbortBeforeApply = !ctx.isIdle();
+	const correlation = getJobCorrelation(ready);
 	state.applyInFlight = correlation;
 	setCliStatus(deps, ctx, state, undefined);
-	if (shouldAbortBeforeApply) {
-		state.autoResumeAfterCompaction = correlation;
-		ctx.abort();
-	}
 	deps.triggerCompaction(ctx, (error) => recordApplyError(state, correlation, error));
 	return true;
+}
+
+export function takeReadyCompactionAtBoundary(
+	ctx: ExtensionContext, state: RuntimeState, deps: StartAsyncJobDependencies = defaultStartAsyncJobDependencies,
+) {
+	const ready = validReadyCompaction(ctx, state, deps);
+	if (!ready) return;
+	const handoff = { ...getJobCorrelation(ready), durationMs: getLifecycleDurationMs(state.lifecycleStartedAtMs), result: ready.result };
+	state.status = "idle";
+	state.ready = undefined;
+	state.reason = undefined;
+	state.lifecycleStartedAtMs = undefined;
+	setCliStatus(deps, ctx, state, undefined);
+	return handoff;
 }
 
 function setCliStatus(
@@ -212,7 +221,6 @@ export function recordApplyError(state: RuntimeState, correlation: JobCorrelatio
 	state.error = `apply failed: ${error.message}`;
 	state.applyInFlight = undefined;
 	state.lastHandedOff = undefined;
-	state.autoResumeAfterCompaction = undefined;
 	state.lifecycleStartedAtMs = undefined;
 }
 
@@ -331,7 +339,6 @@ function markPending(state: RuntimeState, jobId: string, abortController: AbortC
 	state.error = undefined;
 	state.applyInFlight = undefined;
 	state.lastHandedOff = undefined;
-	state.autoResumeAfterCompaction = undefined;
 	state.lifecycleStartedAtMs = Date.now();
 	emitLifecycleEvent(state.lifecycleObserver, {
 		event: "started",

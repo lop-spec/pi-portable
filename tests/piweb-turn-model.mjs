@@ -46,6 +46,15 @@ test('integrated Craft component renders model above steps, with exact ID toolti
  assert.match(live,/class="craft-model-label" title="actual\/model-b" data-model="actual\/model-b" aria-live="polite">Model B<\/div>/);
  assert.doesNotMatch(live,/class="craft-work-log"/);
  assert.match(output,/class="craft-model-label"[\s\S]*class="craft-work-log"/);
+ const returned=new Map([['tool',{role:'toolResult',content:[{type:'text',text}]}]]);
+ const unknown=render({...props,toolResults:returned,live:false,end:{status:'unknown'},startedAt:1});
+ assert.match(unknown,/状态待确认/);
+ assert.match(unknown,/data-phase-status="unknown"/);
+ assert.doesNotMatch(unknown,/已停止|用时/);
+ const running=render({...props,toolResults:returned});
+ assert.match(running,/data-phase-status="running"/);
+ const stopped=render({...props,toolResults:returned,live:false,end:{status:'stopped',at:108001},startedAt:1});
+ assert.ok(stopped.includes('已停止') && stopped.includes('用时 1 分 48 秒'));
  const historical=render({...props,live:false});assert.match(historical,/data-model="actual\/model-a">Model A/);
  assert.doesNotMatch(historical,/class="craft-model-label"[^>]*aria-live/);
  const pre=render({...props,entries:[]});assert.match(pre,/data-model="confirmed\/runtime"/);
@@ -56,5 +65,30 @@ test('integrated Craft component renders model above steps, with exact ID toolti
    const css=fs.readFileSync(path.join(source,'app/craft-transcript.css'),'utf8');
    const html='<!doctype html><html data-theme="light"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>模型标签验收</title><style>body{margin:0;font:14px system-ui;background:#fff;color:#222;--text:#222;--text-muted:#606060;--border:#ddd}main{padding:24px;max-width:960px;box-sizing:border-box}h2{font:500 14px system-ui;margin:24px 0 12px}'+css+'</style><main><h2>正在处理</h2>'+live+'<h2>历史步骤</h2>'+historical+'<h2>首包前</h2>'+pre+'<h2>长模型名</h2>'+render({...props,entries:[],activeModel:{provider:'long',modelId:'a-very-long-specific-model-'.repeat(12)}})+'</main></html>';
    fs.writeFileSync(process.env.PIWEB_MODEL_FIXTURE,html);
+ }
+});
+
+
+test('the active-session snapshot recovers only a nonterminal tail; a tool reply never supplies an end time',{skip:!available},async()=>{
+ const req=createRequire(path.join(source,'package.json'));
+ const jiti=req('jiti').createJiti(path.join(source,'package.json'),{tsconfigPaths:true});
+ const {buildTurnModel,getTimelineEnd,findLastAssistantIndex}=await jiti.import('./components/conversation/turn-model.ts');
+ const step={...a.message,stopReason:'toolUse',timestamp:108001};
+ const user={role:'user',content:'verify',timestamp:1};
+ const result={role:'toolResult',toolCallId:'tool',content:[],timestamp:108005};
+ const messages=[user,step,result,user,step,result];
+ const flags={busy:false,streaming:false};
+ const turnStates=(messages,serverRunning)=>buildTurnModel(messages,[],{...flags,serverRunning},new Map(),new Map()).turns.map(t=>t.live);
+ assert.deepEqual(turnStates(messages,false),[false,false]);
+ assert.deepEqual(turnStates(messages,true),[false,true]);
+ assert.deepEqual(getTimelineEnd(step),{status:'unknown'});
+ assert.equal(getTimelineEnd({...step,stopReason:undefined}).status,'unknown');
+ assert.equal(getTimelineEnd({...step,stopReason:undefined,content:[{type:'text',text:'legacy answer'}]}).status,'done');
+ for (const [stopReason,status] of [['stop','done'],['aborted','stopped'],['interrupted','stopped'],['error','error'],['length','error']]) {
+  const terminal={...step,stopReason,content:[]};
+  const next=[...messages,terminal];
+  assert.deepEqual(turnStates(next,true),[false,false],stopReason);
+  assert.equal(findLastAssistantIndex(next),next.length-1);
+  assert.deepEqual(getTimelineEnd(terminal),{status,at:108001});
  }
 });

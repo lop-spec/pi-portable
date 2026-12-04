@@ -17,9 +17,10 @@ test('Craft status order and default are independent of processing and archive',
 });
 test('runtime circle follows the agent rather than manual workflow status', () => {
   assert.equal(sessionRuntimeStatus('idle', false, false), 'idle');
-  assert.equal(sessionRuntimeStatus('awaiting', false, false), 'stopped');
-  assert.equal(sessionRuntimeStatus('asking', false, false), 'stopped');
+  assert.equal(sessionRuntimeStatus('awaiting', false, false), 'awaiting');
+  assert.equal(sessionRuntimeStatus('asking', false, false), 'awaiting');
   assert.equal(sessionRuntimeStatus('asking', true, false), 'running');
+  assert.equal(sessionRuntimeStatus('awaiting', true, false), 'running');
   assert.equal(sessionRuntimeStatus('completed', false, false), 'completed');
   assert.equal(sessionRuntimeStatus('completed', true, false), 'running');
   assert.equal(sessionRuntimeStatus('asking', true, true), 'asking');

@@ -434,6 +434,19 @@ export function integrate(getFile, { onBeforeRemoveSound, withoutMerge = false }
   integrateImmediateSteer({ change });
   integrateClineAgent({ set, change, prepend, template });
   integrateForkActions({ set, change, template });
+  // The selected chat may have missed its terminal SSE event. On a confirmed
+  // running-list transition, refresh only an open tool tail, never resend it.
+  change(hook, "  const settleReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);", `  const observedRunningSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    const sid = session?.id;
+    const previous = observedRunningSessionRef.current;
+    observedRunningSessionRef.current = opts.sessionRunning ? sid ?? null : null;
+    if (!sid || previous !== sid || opts.sessionRunning || agentRunningRef.current || bashRunningRef.current) return;
+    const last = messagesRef.current.findLast(message => message.role === "assistant" || message.role === "user");
+    if (last?.role === "user" || (last?.role === "assistant" && last.stopReason === "toolUse")) void loadSession(sid);
+  }, [session?.id, opts.sessionRunning, loadSession]);
+
+  const settleReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);`);
   return files;
 }
 

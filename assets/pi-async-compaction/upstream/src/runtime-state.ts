@@ -20,7 +20,6 @@ export function createRuntimeState(
 		jobCounter: 0,
 		applyInFlight: undefined,
 		lastHandedOff: undefined,
-		autoResumeAfterCompaction: undefined,
 		lifecycleObserver,
 		lifecycleStartedAtMs: undefined,
 	};
@@ -54,7 +53,6 @@ export function markStale(state: RuntimeState, reason: InvalidationReason): void
 	state.reason = reason;
 	state.applyInFlight = undefined;
 	state.lastHandedOff = undefined;
-	state.autoResumeAfterCompaction = undefined;
 	state.lifecycleStartedAtMs = undefined;
 }
 

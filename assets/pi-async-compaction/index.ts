@@ -5,7 +5,7 @@ import { getSupportedThinkingLevels, streamSimple } from "@earendil-works/pi-ai"
 import { compact, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { registerAsyncCompaction } from "./upstream/src/core";
 import { createBuiltinPiCompactionAdapter } from "./upstream/src/adapter";
-import { applyReadyCompaction, buildAsyncCompactionResult, startAsyncJobWithDeps } from "./upstream/src/job";
+import { applyReadyCompaction, buildAsyncCompactionResult, startAsyncJobWithDeps, takeReadyCompactionAtBoundary } from "./upstream/src/job";
 import { prepareAsyncCompaction } from "./upstream/src/preparation";
 import { getCompactionSettings, getThinkingLevel } from "./upstream/src/utils";
 import { markStale } from "./upstream/src/runtime-state";
@@ -193,7 +193,6 @@ export function install(pi: ExtensionAPI, overrides: {
       getCompactionSettings: settingsFor,
       // The upstream adapter accepts a token threshold directly; no simulated context window.
       getStartRatio: () => 1,
-      getForceThreshold: () => config.startTokens,
       getTimeoutMs: () => config.timeoutMs,
       isEnabled: () => config.enabled && process.env.PI_ASYNC_PREFIX_COMPACTION !== "0",
       setCliStatus: (c, key, text) => { if (c.hasUI) c.ui.setStatus(key, text); },
@@ -255,6 +254,11 @@ export function install(pi: ExtensionAPI, overrides: {
       } else if (outcome !== "ready_reused") skip(outcome);
       return outcome;
     },
+    takeReadyCompactionAtBoundary: (ctx, current) => {
+      context = ctx;
+      alignReadyThinking(ctx, current);
+      return takeReadyCompactionAtBoundary(ctx, current, jobDeps(ctx));
+    },
     applyReadyCompaction: (ctx, current) => {
       context = ctx;
       alignReadyThinking(ctx, current);
@@ -264,7 +268,7 @@ export function install(pi: ExtensionAPI, overrides: {
   pi.on("session_start", (_event, ctx) => {
     if (state && (state.status === "pending" || state.status === "ready")) markStale(state, InvalidationReason.SESSION_CHANGED);
     context = ctx;
-    emit({ event: "loaded", upstream: "0.1.8", ...config, cachedSummaryVersion: CACHED_SUMMARY_VERSION, summaryThinkingPolicy: SUMMARY_THINKING_POLICY_VERSION, reasoningContextPolicy: overrides.mainReasoningContextPolicy === false ? "unchanged-main" : REASONING_CONTEXT_POLICY_VERSION, summaryPolicy: SUMMARY_POLICY, mainThinkingInvalidatesSummary: false, nativeCompaction: settingsFor(ctx) });
+    emit({ event: "loaded", upstream: "0.1.8", applyMode: "native-turn-boundary-v1", ...config, cachedSummaryVersion: CACHED_SUMMARY_VERSION, summaryThinkingPolicy: SUMMARY_THINKING_POLICY_VERSION, reasoningContextPolicy: overrides.mainReasoningContextPolicy === false ? "unchanged-main" : REASONING_CONTEXT_POLICY_VERSION, summaryPolicy: SUMMARY_POLICY, mainThinkingInvalidatesSummary: false, nativeCompaction: settingsFor(ctx) });
   });
   pi.on("session_before_compact", async (event, ctx) => {
     context = ctx;

@@ -1,5 +1,5 @@
 "use client";
-import { PortableProcessTimeline, type PortableTimelineEntry, type TimelineEnd } from "./PortableProcessTimeline";
+import { PortableProcessTimeline, type PortableTimelineEntry } from "./PortableProcessTimeline";
 import { CompressIcon } from "./conversation/icons";
 import { PortableNodes } from "./PortableNodes";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -30,11 +30,14 @@ import { findChatScrollAnchor, type ChatScrollAnchorCandidate, type ChatScrollPo
 import { getPromptAnchorSpacerHeight, isScrollAtTail } from "@/lib/chat-lazy-load";
 import {
   buildTurnModel,
+  findLastAssistantIndex,
+  getTimelineEnd,
   MAX_MOUNTED_TURNS,
   resolveTurnWindow,
   tailTurnWindow,
   windowGapHeight,
   WINDOW_STEP,
+  type TimelineEnd,
   type TurnDescriptor,
   type TurnWindow,
 } from "./conversation/turn-model";
@@ -162,23 +165,6 @@ function NewSessionUpdateLink({
   );
 }
 
-function hasFinalAssistantAnswer(message: AgentMessage): boolean {
-  if (message.role !== "assistant") return false;
-  return splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
-    block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
-  ));
-}
-
-function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
-  }
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
-  }
-  return -1;
-}
-
 function getUserInputText(message: AgentMessage): string | null {
   if (message.role !== "user") return null;
   if (typeof message.content === "string") {
@@ -201,14 +187,6 @@ function withAssistantBlocks(
   const next = { ...message, content };
   if (options.omitUsage) next.usage = undefined;
   return next;
-}
-
-function turnEnd(message: AgentMessage | undefined): TimelineEnd | null {
-  if (message?.role !== "assistant") return null;
-  const reply = message as AssistantMessage;
-  // stop / length finished normally; a turn whose last reply still wanted tools was cut off.
-  const status = reply.stopReason === "error" ? "error" : reply.stopReason === "stop" || reply.stopReason === "length" || !reply.stopReason ? "done" : "stopped";
-  return { status, at: reply.timestamp };
 }
 
 /** Shared, rarely changing inputs of every turn (kept in one memoized object). */
@@ -346,7 +324,7 @@ const TurnView = memo(function TurnView({ turn, ctx, searchEntryId, searchBlock,
       if (options.live && streamingReply) {
         entries.push({ kind: "assistant", key: "streaming", message: streamingReply, streaming: true });
       }
-      if (entries.length === 0 && !options.live) return null;
+      if (entries.length === 0 && !options.live && (!options.end || options.end.status === "done")) return null;
       return (
         <div key={turn.partial ? "process-timeline-partial" : `process-timeline-${keyOf(anchorIdx)}`} className="pw-proc-wrap" data-pw-turn={mark()}>
           <PortableProcessTimeline
@@ -375,17 +353,18 @@ const TurnView = memo(function TurnView({ turn, ctx, searchEntryId, searchBlock,
     if (turn.partial) {
       // The loaded window starts in the middle of a turn (older pages not fetched):
       // render that partial turn the same way, without a start time.
-      const finalIdx = turn.live ? -1 : findFinalAssistantIndex(messages as AgentMessage[], -1, count);
+      const finalIdx = turn.live ? -1 : findLastAssistantIndex(messages);
       if (finalIdx < 0) {
         push(portableProcessTimeline(0, 0, count - 1, { live: turn.live }));
       } else {
         const final = messages[finalIdx] as AssistantMessage;
-        const split = splitFinalAssistantBlocks(final);
+        const end = getTimelineEnd(final);
+        const split = end.status === "unknown" ? { answerBlocks: [] } : splitFinalAssistantBlocks(final);
         const answer = split.answerBlocks.length > 0 || getAssistantErrorMessage(final) || isAssistantTruncated(final)
           ? withAssistantBlocks(final, split.answerBlocks)
           : null;
         const processEnd = final.content.indexOf(split.answerBlocks[0]);
-        push(portableProcessTimeline(0, 0, finalIdx, { finalIdx, finalBlocks: final.content.slice(0, processEnd < 0 ? undefined : processEnd), omitFinalUsage: Boolean(answer), end: turnEnd(final) }));
+        push(portableProcessTimeline(0, 0, finalIdx, { finalIdx, finalBlocks: final.content.slice(0, processEnd < 0 ? undefined : processEnd), omitFinalUsage: Boolean(answer), end }));
         if (answer) push(renderMessage(finalIdx, { messageOverride: answer }));
         for (let idx = finalIdx + 1; idx < count; idx++) push(renderLoose(idx));
       }
@@ -401,7 +380,7 @@ const TurnView = memo(function TurnView({ turn, ctx, searchEntryId, searchBlock,
       return rendered;
     }
 
-    const finalAssistantIdx = findFinalAssistantIndex(messages as AgentMessage[], 0, count);
+    const finalAssistantIdx = findLastAssistantIndex(messages, 1);
     if (finalAssistantIdx === -1) {
       for (let idx = 0; idx < count; idx++) push(renderLoose(idx));
       return rendered;
@@ -409,14 +388,15 @@ const TurnView = memo(function TurnView({ turn, ctx, searchEntryId, searchBlock,
 
     push(renderMessage(0));
     const finalAssistant = messages[finalAssistantIdx] as AssistantMessage;
-    const finalSplit = splitFinalAssistantBlocks(finalAssistant);
+    const end = getTimelineEnd(finalAssistant);
+    const finalSplit = end.status === "unknown" ? { answerBlocks: [] } : splitFinalAssistantBlocks(finalAssistant);
     const finalAnswerMessage = finalSplit.answerBlocks.length > 0 || getAssistantErrorMessage(finalAssistant) || isAssistantTruncated(finalAssistant)
       ? withAssistantBlocks(finalAssistant, finalSplit.answerBlocks)
       : null;
     const finalProcessEnd = finalAssistant.content.indexOf(finalSplit.answerBlocks[0]);
     // Keep the original prefix so deferred thinking retains its stored block indices.
     const finalProcessBlocks = finalAssistant.content.slice(0, finalProcessEnd < 0 ? undefined : finalProcessEnd);
-    push(portableProcessTimeline(0, 1, finalAssistantIdx, { finalIdx: finalAssistantIdx, finalBlocks: finalProcessBlocks, omitFinalUsage: Boolean(finalAnswerMessage), startedAt, end: turnEnd(finalAssistant) }));
+    push(portableProcessTimeline(0, 1, finalAssistantIdx, { finalIdx: finalAssistantIdx, finalBlocks: finalProcessBlocks, omitFinalUsage: Boolean(finalAnswerMessage), startedAt, end }));
 
     if (finalAnswerMessage) {
       // Each tool call is stored as its own assistant entry, so the
@@ -796,10 +776,10 @@ function ChatWindowView({ session, searchTarget: externalSearchTarget, onSearchT
     // Only a running agent makes the last turn live. A `!` command (bashRunning) has its own
     // phase line / pending bubble below the turns; treating it as live would regroup the
     // finished last turn (final answer folded into the process, spinner, no usage footer).
-    const model = buildTurnModel(messages, entryIds, { busy: agentRunning, streaming: streamState.isStreaming }, toolResultsMap, turnCacheRef.current);
+    const model = buildTurnModel(messages, entryIds, { busy: agentRunning, streaming: streamState.isStreaming, serverRunning: sessionRunning }, toolResultsMap, turnCacheRef.current);
     turnCacheRef.current = new Map(model.turns.map((turn) => [turn.key, turn]));
     return model;
-  }, [messages, entryIds, agentRunning, streamState.isStreaming, toolResultsMap]);
+  }, [messages, entryIds, agentRunning, streamState.isStreaming, sessionRunning, toolResultsMap]);
   const turns = turnModel.turns;
 
   // Render window over the turns (keys, so prepends/appends keep it in place). A jump

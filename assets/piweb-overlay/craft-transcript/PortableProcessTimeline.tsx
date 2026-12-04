@@ -8,12 +8,12 @@ import { PortableTextBlock } from './MessageView';
 import { InlineFailure } from './conversation/ErrorNotice';
 import { ImagePreview } from './ImagePreview';
 import { projectCraftTurn } from '@/lib/craft-transcript-model.mjs';
+import type { TimelineEnd } from './conversation/turn-model';
 export type PortableTimelineEntry =
  | {kind:'node';key:string;node:ReactNode}
  | {kind:'assistant';key:string;entryId?:string;message:AssistantMessage;streaming?:boolean}
  | {kind:'compaction';key:string;entryId?:string;timestamp?:number}
  | {kind:'failure';key:string;entryId?:string;message:AssistantMessage};
-export type TimelineEnd = {status:'done'|'error'|'stopped';at?:number};
 type Props = {entries:PortableTimelineEntry[];toolResultEntryIds?:Map<string,string>;toolResults:Map<string,ToolResultMessage>;cwd?:string;sessionId?:string;searchEntryId?:string;searchBlock?:AssistantContentBlock;live?:boolean;modelNames?:Record<string,string>;collapseKey?:string;startedAt?:number;end?:TimelineEnd|null;phase?:string|null;streamingMessage?:AssistantMessage|null;onOpenFile?:(path:string,page?:number)=>void;onOpenSession?:(session:string)=>void};
 type Activity = {excerpt?:string;id:string;entryId?:string;block:AssistantContentBlock;type:string;result?:ToolResultMessage;status:string;name:string};
 type WorkPhase = {id:string;name:string;status:string;items:Activity[]};
@@ -69,7 +69,7 @@ export const PortableProcessTimeline=memo(function PortableProcessTimeline(props
   useEffect(()=>{if(reveal&&expanded)list.current?.querySelector('[data-search-target="true"]')?.scrollIntoView({block:'nearest'});},[reveal,expanded]);
   const toggle=()=>{const next=!expanded;choices.set(key,next);if(choices.size>500)choices.delete(choices.keys().next().value!);setChoice(next);follow.current=true;};
   const current=phases.find(p=>p.status==='waiting')??phases.find(p=>p.status==='running')??phases.at(-1);
-  const summary=end?.status==='stopped'?'已停止':end?.status==='error'?'受阻':live?(current?.status==='waiting'?'等你选择':'进行中'):phases.some(p=>p.status==='unknown')?'部分记录待确认':undefined;
+  const summary=live?(current?.status==='waiting'?'等你选择':'进行中'):end?.status==='stopped'?'已停止':end?.status==='error'?'受阻':end?.status==='unknown'?'状态待确认':phases.some(p=>p.status==='unknown')?'部分记录待确认':undefined;
   const active=visibleActivities.find(a=>a.id===selected);
   return <div className="craft-transcript" data-craft-transcript="1" data-timeline="craft">
     {phases.length>0&&<div className="craft-work-log">
@@ -88,6 +88,7 @@ export const PortableProcessTimeline=memo(function PortableProcessTimeline(props
         </div>)}
       </div>}
     </div>}
+    {!phases.length&&!live&&end?.status!=='done'&&summary&&<div className="craft-working" role="status">{summary}</div>}
     {!phases.length&&live&&!responses.length&&<div className="craft-working" role="status"><LoaderCircle size={14}/>正在处理…</div>}
     {responses.map(activity=>activity.block.type==='text'?<div key={activity.id} className="craft-answer" data-entry-id={activity.entryId}><PortableTextBlock block={activity.block} isStreaming={live} cwd={cwd} onOpenFile={onOpenFile}/></div>:null)}
     {(projection.nodes as PortableTimelineEntry[]).map(entry=><Fragment key={entry.key}>{entry.kind==='node'?entry.node:entry.kind==='compaction'?<div className="craft-compaction">上下文已压缩</div>:entry.kind==='failure'?<InlineFailure failures={[{entryId:entry.entryId,raw:entry.message.errorMessage??'',truncated:entry.message.stopReason==='length',timestamp:entry.message.timestamp}]} continued={live}/>:null}</Fragment>)}
