@@ -10,6 +10,7 @@ import { desktopMutationOrigin, localFetch, waitForBackend } from './local-http.
 import { installDesktopLinks } from './links.mjs';
 import { goalFetch, isGoalUrl } from './goal-transport.mjs';
 import { createFreehandView, FREEHAND_CONTROL } from './freehand-view.mjs';
+import { DESKTOP_APP_ID, desktopIdentity, applyWindowIdentity, loadDesktopIcon } from './identity.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const smoke = process.argv.includes('--desktop-smoke');
@@ -17,6 +18,9 @@ const profileSwitch = process.argv.find(arg => arg.startsWith('--desktop-profile
 const appHome = path.resolve(profileSwitch || process.env.PI_DESKTOP_PROFILE || path.join(app.getPath('appData'), 'PiWebDesktop'));
 fs.mkdirSync(appHome, { recursive: true });
 app.setPath('userData', appHome);
+app.setName('Pi Web');
+if (process.platform === 'win32') app.setAppUserModelId(DESKTOP_APP_ID);
+const identity = desktopIdentity(root, appHome);
 app.commandLine.appendSwitch('no-proxy-server'); // only the separate Codex worker uses the user's proxy
 app.commandLine.appendSwitch('disable-background-networking');
 let config;
@@ -94,6 +98,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_event, argv) => { if (!argv.includes('--desktop-background')) showWindow(); });
   void app.whenReady().then(async () => {
+    loadDesktopIcon(nativeImage, identity);
     const ready = startWorker();
     void ready.catch(error => audit('backend unavailable: ' + error.message));
     const serveAsset = desktopAssets(packageRoot, path.join(root, 'src/piweb-archive-ui.js'));
@@ -101,8 +106,9 @@ else {
     const bounds = saved && ['x','y','width','height'].every(key => Number.isFinite(saved[key])) && saved.width > 0 && saved.height > 0
       && screen.getAllDisplays().some(({ workArea: a }) => saved.x < a.x+a.width && saved.y < a.y+a.height && saved.x+saved.width > a.x && saved.y+saved.height > a.y) ? saved : {};
     Menu.setApplicationMenu(null); // remove the native File/Edit/View row, not the window title bar
-    win = new BrowserWindow({ title: 'Pi Web', width: 1160, height: 800, ...bounds, backgroundColor: '#17181c', show: false,
+    win = new BrowserWindow({ title: 'Pi Web', icon: identity.icon, width: 1160, height: 800, ...bounds, backgroundColor: '#17181c', show: false,
       webPreferences: { partition: 'persist:piweb', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: false, ...(smoke ? { offscreen: true } : {}) } });
+    applyWindowIdentity(win, identity);
     const freehandControl = freehand ? createFreehandView(win, origin) : null;
     const contents = win.webContents;
     const session = contents.session;
@@ -136,8 +142,9 @@ else {
     const openLocal = async url => {
       const target = new URL(url);
       const pdf = /^\/api\/files\/.*\.pdf$/iu.test(target.pathname) && target.searchParams.get('type') === 'read';
-      const preview = new BrowserWindow({ parent: win, title: 'Pi Web', width: 1040, height: 760, show: false,
+      const preview = new BrowserWindow({ parent: win, title: 'Pi Web', icon: identity.icon, width: 1040, height: 760, show: false,
         webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: false, plugins: pdf } });
+      applyWindowIdentity(preview, identity);
       previews.add(preview);
       preview.once('closed', () => previews.delete(preview));
       installDesktopLinks(preview.webContents, { origin, openExternal, openLocal, onError: reportLinkError });
@@ -155,7 +162,7 @@ else {
       if (!smoke && showRequested && !win.isDestroyed()) { if (windowState.maximized) win.maximize(); win.show(); }
     });
     if (!smoke) {
-      tray = new Tray(nativeImage.createFromPath(path.join(packageRoot, '.next/server/app/favicon.ico.body')));
+      tray = new Tray(identity.icon);
       tray.setToolTip('Pi Web');
       tray.setContextMenu(Menu.buildFromTemplate([{ label: '打开会话', click: showWindow }, { label: '退出', click: () => app.quit() }]));
       tray.on('click', showWindow);
