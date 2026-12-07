@@ -30,4 +30,3 @@ app.whenReady().then(async () => {
   fs.writeFileSync(output, JSON.stringify({ root, shortcuts: receipts }, null, 2));
   app.exit(0);
 }).catch(error => { console.error(error.message); app.exit(1); });
-app.on('quit', () => fs.rmSync(temporaryProfile, { recursive: true, force: true }));
