@@ -1,0 +1,23 @@
+name: Rules linter tests
+on:
+  push:
+    paths: ['tools/rules-lint.mjs', 'tools/rules-lint.test.mjs', 'tests/fixtures/rules-lint/**', '.github/workflows/rules-lint.yml']
+  pull_request:
+    paths: ['tools/rules-lint.mjs', 'tools/rules-lint.test.mjs', 'tests/fixtures/rules-lint/**', '.github/workflows/rules-lint.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tools/rules-lint.test.mjs
+      - name: Scan reachable reference fixture (live host rules are scanned locally)
+        run: node tools/rules-lint.mjs --global tests/fixtures/rules-lint/AGENTS.md --rules-dir tests/fixtures/rules-lint/rules-ondemand --json
