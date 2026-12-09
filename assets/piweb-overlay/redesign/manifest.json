@@ -115,7 +115,7 @@
     },
     "components/ChatWindow.tsx": {
       "baseSha": "1871f16798894ae30dc49a6efc3f7b0db74b35a50152815ebbce5451d68e27b1",
-      "sha": "9814c7670d11f3c9d71710a7565ec2be08c0cc14bc247de68356f27e88768e63"
+      "sha": "8f40aa7d681f731f963e1f3090bbe93961ed737d879b8c14b460a11c7ee2e6aa"
     },
     "components/CodeBlockHighlighter.tsx": {
       "baseSha": null,
@@ -135,11 +135,11 @@
     },
     "components/conversation/turn-model.test.mjs": {
       "baseSha": null,
-      "sha": "c7d17df699c11da0ae8c230ff23effc38aae0a8dc8e5150365257ddd5f897221"
+      "sha": "fd270a79f381deb85d15265f6301f2827e7065c96a1fed4e32793cb67d832adf"
     },
     "components/conversation/turn-model.ts": {
       "baseSha": null,
-      "sha": "64dd1203acbe3a2cefa6a5376a2f0f6df8e0e894db375867ab378e5c4f0ef173"
+      "sha": "2a250c65bcc613b7fe5e51004b78e99eae963e550c7c39ef6e5448c982bae900"
     },
     "components/DirectoryPicker.tsx": {
       "baseSha": "05a51419cf39be8b7b98deb8fa3e421fc39a31fa33b86b13faf0142085ce37ae",
