@@ -2,7 +2,7 @@ name: Pi Web Desktop Windows
 on:
   workflow_dispatch:
   push:
-    branches: [feat/piweb-portless-desktop, feat/piweb-desktop-opencode, feat/freehand-desktop-windows]
+    branches: [feat/piweb-portless-desktop, feat/piweb-desktop-opencode, feat/freehand-desktop-windows, feat/piweb-progress-freehand]
 permissions:
   contents: read
 jobs:
@@ -58,7 +58,7 @@ jobs:
           if (Test-Path $env:PI_GOAL_ELECTRON_LOG) { Get-Content $env:PI_GOAL_ELECTRON_LOG }
           if ($test.ExitCode -ne 0) { throw "Electron board integration failed: $($test.ExitCode)" }
       - name: Verify the pinned OpenCode executable
-        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows"]'), github.ref_name)
+        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows","feat/piweb-progress-freehand"]'), github.ref_name)
         shell: pwsh
         run: |
           curl.exe -fSL --retry 2 -o opencode.zip 'https://github.com/anomalyco/opencode/releases/download/v2.4.2/opencode-windows-x64.zip'
@@ -68,14 +68,14 @@ jobs:
           node --experimental-strip-types --test tests/piweb-opencode-agent.mjs tests/desktop-opencode-long-turn.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'OpenCode native tooling contract failed' }
       - uses: actions/checkout@v4
-        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows"]'), github.ref_name)
+        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows","feat/piweb-progress-freehand"]'), github.ref_name)
         with:
           repository: agegr/pi-web
           ref: 0876cf4eecdc345da3a58f4418d5af96e45b33e7
           path: upstream
           persist-credentials: false
       - name: Integrate and build the desktop Pi Web renderer
-        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows"]'), github.ref_name)
+        if: contains(fromJSON('["feat/piweb-desktop-opencode","feat/freehand-desktop-windows","feat/piweb-progress-freehand"]'), github.ref_name)
         shell: pwsh
         run: |
           node --experimental-strip-types --test tests/piweb-cline-agent.mjs tests/piweb-model-switch.test.mjs
@@ -85,6 +85,9 @@ jobs:
           Push-Location upstream
           npm install --include=dev --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Pi Web dependency install failed' }
+          $env:PI_SDK_ROOT = Join-Path $pwd 'node_modules/@earendil-works'
+          node --test ../tests/piweb-craft-transcript.mjs ../tests/piweb-cetus-craft.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Progress display verification failed' }
           node node_modules/typescript/bin/tsc --noEmit
           if ($LASTEXITCODE -ne 0) { throw 'Pi Web typecheck failed' }
           npm run build

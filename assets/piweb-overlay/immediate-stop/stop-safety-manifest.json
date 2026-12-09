@@ -2,7 +2,7 @@
   "stage": "stop-safety-after-craft",
   "files": {
     "hooks/useAgentSession.ts": "6822c401e946feb329e759ecdaefd43210e2a0a13de990f81415177fbd2a3925",
-    "lib/rpc-manager.ts": "d73d969127862a98fdefadcbb2765351a6dc23d7b5b4778cc6c3457abc048a51",
+    "lib/rpc-manager.ts": "8062f161d7ac111d1832fa9d8920744b132347c3d40136002eb01235197bd776",
     "components/ChatInput.tsx": "2f7a65601b68d9664cd7678fdc4c193dbba635344b3d33a9255a4e5e96fbfa22",
     "components/ChatWindow.tsx": "0fce74a534f8ecb3a9336123f7710330bc052d7b7147a5af287f37d8f04f7638",
     "hooks/useKeyboardShortcuts.ts": "dcf17db70e15432576f60224d6d36c4d08e9653b82730666a788b012ca99a638",

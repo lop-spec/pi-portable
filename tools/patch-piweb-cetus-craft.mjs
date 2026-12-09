@@ -3,6 +3,7 @@ export function integrateCetusCraft({ get, set, change, prepend, template }) {
   for (const [out, input] of Object.entries({
     'components/PortableFilePreview.tsx': 'PortableFilePreview.tsx',
     'lib/portable-tool-intent.mjs': 'tool-intent.mjs',
+    'lib/portable-progress-updates.mjs': 'progress-updates.mjs',
     'app/cetus-craft.css': 'preview.css',
     'lib/portable-preview-html.ts': 'preview-html.ts',
     'public/licenses/cetus/LICENSE': 'CETUS-LICENSE',
@@ -11,7 +12,8 @@ export function integrateCetusCraft({ get, set, change, prepend, template }) {
   prepend('components/FileViewer.tsx', 'import { previewHtml } from "@/lib/portable-preview-html";\n');
   change('components/FileViewer.tsx', 'srcDoc={content}', 'srcDoc={previewHtml(content)}');
   prepend('app/layout.tsx', 'import "./cetus-craft.css";\n');
-  prepend('lib/rpc-manager.ts', 'import { installToolIntent } from "./portable-tool-intent.mjs";\n');
+  prepend('lib/rpc-manager.ts', 'import { installToolIntent } from "./portable-tool-intent.mjs";\nimport { PROGRESS_PROMPT } from "./portable-progress-updates.mjs";\n');
+  change('lib/rpc-manager.ts', '            extensionFactories: [\n              createProjectCommandBashExtension', '            appendSystemPromptOverride: (base) => [...base, PROGRESS_PROMPT],\n            extensionFactories: [\n              createProjectCommandBashExtension');
   change('lib/rpc-manager.ts', '    this.exactSystemPrompt = options.exactSystemPrompt;', '    installToolIntent(this.inner);\n    this.exactSystemPrompt = options.exactSystemPrompt;');
   change('lib/session-reader.ts', 'const CHAT_VIEW_TOOL_INPUT_KEYS = ["path", "file_path"] as const;', 'const CHAT_VIEW_TOOL_INPUT_KEYS = ["path", "file_path", "_intent", "_displayName"] as const;');
   const row = 'components/desktop-transcript/ToolRow.tsx';

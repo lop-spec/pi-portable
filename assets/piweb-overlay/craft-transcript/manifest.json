@@ -2,9 +2,9 @@
   "stage": "craft-transcript-after-cetus",
   "files": {
     "components/ChatWindow.tsx": "23c92867e7e23b91981e0a344a48872706433949003f3c501538fce0df239421",
-    "lib/session-reader.ts": "69b0a2d414543bfca04e136ac1c60d416a836ded2f7f5fea96af2aeea9dfedc7",
-    "components/PortableProcessTimeline.tsx": "aa043bc46f0ce9455961a1ab0189e649c1884ade5361494a089ea5cb5df8a7b1",
-    "lib/craft-transcript-model.mjs": "375caf212ff5ed59c80c2f5fa585b9220c089100f24a04741d65facd57edae2c",
+    "lib/session-reader.ts": "d2fea555449efec1966d10b83326ab22600530c5e2b8f76fe020483d3094abbb",
+    "components/PortableProcessTimeline.tsx": "b8738114eae9a396b902aebac87b4aa5af39fd2b5c098dac51b02fa737d92ffb",
+    "lib/craft-transcript-model.mjs": "1393e903728794a4e7a6f2807a5bd0114ccd3b1e1f17b2479e65ee2997440571",
     "app/craft-transcript.css": "3ef41000db04506cbc95ad98bbbccd1aa1989a022763d598d183ce9d3a1011e7",
     "app/layout.tsx": "e91de5c94a6abfcd9df9e040bc70d300a56805503340ca696bcc85b62ebb25e5",
     "lib/message-display.ts": "fb452c6728a4d34b3388e7bdfa4e54b67361b2911666d6f0cd4d4ba3cb399912",
