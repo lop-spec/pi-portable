@@ -33,6 +33,7 @@ export interface TurnModel {
   turnOfEntry: Map<string, string>;
   /** True when one of the turns renders the live timeline. */
   hasLiveTurn: boolean;
+  hasMemoryRepairTail: boolean;
 }
 
 const EMPTY_RESULTS: ReadonlyMap<string, ToolResultMessage> = new Map();
@@ -94,12 +95,23 @@ export function getTimelineEnd(message: AssistantMessage): TimelineEnd {
 }
 
 export function buildTurnModel(
-  messages: readonly AgentMessage[],
-  entryIds: readonly string[],
+  loadedMessages: readonly AgentMessage[],
+  loadedEntryIds: readonly string[],
   options: { busy: boolean; streaming: boolean; serverRunning?: boolean },
   toolResults: ReadonlyMap<string, ToolResultMessage>,
   previous: ReadonlyMap<string, TurnDescriptor>,
 ): TurnModel {
+  const messages: AgentMessage[] = [];
+  const entryIds: (string | undefined)[] = [];
+  let hasMemoryRepairTail = false;
+  for (const [index, message] of loadedMessages.entries()) {
+    if (isMessageGroupAnchor(message)) hasMemoryRepairTail = false;
+    // 记忆补交及其模型输出只保留在会话历史，不参与公开答复分组。
+    if (message.role === "custom" && message.customType === "lop-memory-repair") hasMemoryRepairTail = true;
+    if (hasMemoryRepairTail) continue;
+    messages.push(message);
+    entryIds.push(loadedEntryIds[index]);
+  }
   const turns: TurnDescriptor[] = [];
   const turnOfEntry = new Map<string, string>();
   let hasLiveTurn = false;
@@ -113,8 +125,9 @@ export function buildTurnModel(
     const partial = !isMessageGroupAnchor(messages[start]);
     let end = start + 1;
     while (end < messages.length && !isMessageGroupAnchor(messages[end])) end += 1;
-    let live = end === messages.length && running;
-    if (!live && end === messages.length && options.serverRunning) {
+    const publicTail = end === messages.length && !hasMemoryRepairTail;
+    let live = publicTail && running;
+    if (!live && publicTail && options.serverRunning) {
       // The sidebar has an independent server snapshot while this view restores
       // its stream. Only promote a still-open tail; the poll may lag a real end.
       const lastAssistant = findLastAssistantIndex(messages, start, end);
@@ -138,8 +151,7 @@ export function buildTurnModel(
         ? `partial:${entryIds[start] ?? `#${start}`}`
         : `partial-end:${entryIds[end - 1] ?? `#${end - 1}`}`;
     const slice = messages.slice(start, end);
-    const ids = entryIds.slice(start, Math.min(end, entryIds.length)) as (string | undefined)[];
-    while (ids.length < slice.length) ids.push(undefined);
+    const ids = entryIds.slice(start, end);
     const prev = previous.get(key);
     const next: TurnDescriptor = {
       key,
@@ -147,7 +159,7 @@ export function buildTurnModel(
       messages: slice,
       entryIds: ids,
       live,
-      streamingTail: options.streaming && end === messages.length,
+      streamingTail: options.streaming && publicTail,
       prevTimestamp: start > 0 ? (messages[start - 1] as { timestamp?: number }).timestamp : undefined,
       assistantFollows,
       lastUserLocal: lastUserIdx >= start && lastUserIdx < end ? lastUserIdx - start : -1,
@@ -168,7 +180,7 @@ export function buildTurnModel(
     for (const id of ids) if (id) turnOfEntry.set(id, key);
     start = end;
   }
-  return { turns, turnOfEntry, hasLiveTurn };
+  return { turns, turnOfEntry, hasLiveTurn, hasMemoryRepairTail };
 }
 
 // ---------------------------------------------------------------------------

@@ -86,8 +86,8 @@ jobs:
           npm install --include=dev --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Pi Web dependency install failed' }
           $env:PI_SDK_ROOT = Join-Path $pwd 'node_modules/@earendil-works'
-          node --test ../tests/piweb-craft-transcript.mjs ../tests/piweb-cetus-craft.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'Progress display verification failed' }
+          node --test ../tests/piweb-craft-transcript.mjs ../tests/piweb-cetus-craft.mjs components/conversation/turn-model.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Conversation display verification failed' }
           node node_modules/typescript/bin/tsc --noEmit
           if ($LASTEXITCODE -ne 0) { throw 'Pi Web typecheck failed' }
           npm run build

@@ -1596,10 +1596,10 @@ function ChatWindowView({ session, searchTarget: externalSearchTarget, onSearchT
             ))}
             <div data-pw-turns-end="" aria-hidden="true" />
             {bottomGap > 0 && <div data-pw-window-gap="bottom" aria-hidden="true" style={{ height: bottomGap }} />}
-            {streamingReply && !turnModel.hasLiveTurn && (
+            {streamingReply && !turnModel.hasLiveTurn && !turnModel.hasMemoryRepairTail && (
               <MessageView message={streamState.streamingMessage as AgentMessage} toolResults={toolResultsMap} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} />
             )}
-            {agentRunning && !hasStreamingContent && agentPhase && !turnModel.hasLiveTurn && livePhase && (
+            {agentRunning && !hasStreamingContent && agentPhase && !turnModel.hasLiveTurn && !turnModel.hasMemoryRepairTail && livePhase && (
               <div className="pw-phase-line" role="status">
                 <span className="pw-spinner pw-spinner--sm" aria-hidden="true" />
                 <span>{livePhase}</span>

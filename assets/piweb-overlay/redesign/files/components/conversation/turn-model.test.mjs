@@ -3,7 +3,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { buildTurnModel, resolveTurnWindow, tailTurnWindow, windowGapHeight, MAX_MOUNTED_TURNS } = await jiti.import("./turn-model.ts");
+const { buildTurnModel, findLastAssistantIndex, resolveTurnWindow, tailTurnWindow, windowGapHeight, MAX_MOUNTED_TURNS } = await jiti.import("./turn-model.ts");
 const { splitStreamingMarkdown } = await jiti.import("../../lib/markdown.ts");
 const { mergeLoadedWindow } = await jiti.import("../../hooks/useAgentSession.ts");
 
@@ -29,6 +29,39 @@ test("groups turns and reuses unchanged descriptors when a turn grows", () => {
   assert.notEqual(second.turns[1], first.turns[1]);
   assert.equal(second.turns[1].live, true);
   assert.equal(second.hasLiveTurn, true);
+});
+
+test("记忆补交期间和结束后均保留公开终答，后续问题正常显示", () => {
+  const q = user("推荐一个项目");
+  const answer = assistant([{ type: "text", text: "推荐 ZCode" }], { stopReason: "stop" });
+  const marker = { role: "custom", customType: "lop-memory-repair", display: false };
+  const repair = assistant([{ type: "text", text: "" }], { stopReason: "stop" });
+  const project = (messages, ids, options = {}) => buildTurnModel(messages, ids,
+    { busy: false, streaming: false, ...options }, new Map(), new Map());
+  const before = project([q, answer, marker], ["q", "answer", "marker"], { busy: true, streaming: true, serverRunning: true });
+  const after = project([q, answer, marker, repair], ["q", "answer", "marker", "repair"], { serverRunning: true });
+  for (const model of [before, after]) {
+    assert.equal(model.hasMemoryRepairTail, true);
+    assert.equal(model.hasLiveTurn, false);
+    assert.equal(model.turns.length, 1);
+    const [turn] = model.turns;
+    assert.deepEqual(turn.entryIds, ["q", "answer"]);
+    assert.equal(turn.streamingTail, false);
+    assert.equal(turn.messages[findLastAssistantIndex(turn.messages)], answer);
+    assert.equal(model.turnOfEntry.has("marker"), false);
+    assert.equal(model.turnOfEntry.has("repair"), false);
+  }
+  const next = project([q, answer, marker, repair, user("另一个问题")], ["q", "answer", "marker", "repair", "next"], { busy: true });
+  assert.equal(next.hasMemoryRepairTail, false);
+  assert.deepEqual(next.turns.map(t => [t.entryIds, t.live]), [[['q', 'answer'], false], [['next'], true]]);
+  const finished = project([q, answer, marker, repair, user("另一个问题"), assistant([{ type: "text", text: "新的答复" }], { stopReason: "stop" })], ["q", "answer", "marker", "repair", "next", "next-answer"]);
+  assert.deepEqual(finished.turns.map(t => t.entryIds[findLastAssistantIndex(t.messages)]), ["answer", "next-answer"]);
+  const partial = project([answer, marker, repair], ["answer", "marker", "repair"]);
+  assert.equal(partial.turns[0].partial, true);
+  assert.deepEqual(partial.turns[0].entryIds, ["answer"]);
+  const hidden = project([marker, repair], ["marker", "repair"]);
+  assert.deepEqual(hidden.turns, []);
+  assert.equal(hidden.hasMemoryRepairTail, true);
 });
 
 test("a window that starts mid-turn yields a partial turn", () => {
